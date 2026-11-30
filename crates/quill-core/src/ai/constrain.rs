@@ -164,6 +164,10 @@ fn scan_string<'s>(s: &'s str, allowed: Option<&[&str]>) -> StrOut<'s> {
             // complete one; checking only the text before a dangling `\`
             // let a key like `"detai\` through to a dead end (#1355).
             b'\\' if allowed.is_some() => return StrOut::Invalid,
+            // JSON strings can't hold a raw control character (a newline must
+            // be written `\n`); Qwen3 8B broke a string across lines and the
+            // whole answer failed to parse (#1358).
+            c if c < 0x20 => return StrOut::Invalid,
             b'\\' => {
                 if i + 1 >= bytes.len() {
                     return partial_string(&s[1..i], allowed); // dangling escape
@@ -523,6 +527,18 @@ mod tests {
         assert_eq!(
             status(&o, "{\"name\": \"Mara\", \"role\": \"prot"),
             Prefix::Partial
+        );
+    }
+
+    #[test]
+    fn a_string_never_takes_a_raw_control_character() {
+        let free = json!({"type": "string"});
+        assert_eq!(status(&free, "\"two\nlines"), Prefix::Invalid);
+        assert_eq!(status(&free, "\"a\ttab"), Prefix::Invalid);
+        assert_eq!(
+            status(&free, "\"two\\nlines"),
+            Prefix::Partial,
+            "the escape is fine"
         );
     }
 

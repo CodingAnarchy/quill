@@ -32,8 +32,9 @@
 //!
 //! The prompt goes through the model in [`PREFILL_CHUNK`]-token pieces, and a
 //! prompt bigger than the GPU memory can hold is refused up front
-//! ([`memory::context_ceiling`]): on Metal, candle's Qwen3 path needs memory in
-//! proportion to the whole context at every step.
+//! ([`memory::context_ceiling`]). On Metal, Quill builds against candle patched
+//! to use a growable f16 KV cache and its fused attention kernel (#1358); the
+//! published 0.11.1 widens and rebuilds the whole cache on every token.
 //!
 //! The whole module is `local`-gated and every item is reachable in that build
 //! (the backend's own paths plus the `#[ignore]`d integration tests), so it needs
@@ -68,6 +69,15 @@ const OPEN_THINK: &str = "<think>\n";
 /// What closes the reasoning block before the answer, fed whether the model
 /// ended its reasoning or ran out of budget.
 const CLOSE_THINK: &str = "\n</think>\n\n";
+
+/// The longest run of whitespace a constrained answer may hold: room for a
+/// pretty-printed line break and indent, not a page of padding.
+const MAX_WHITESPACE_RUN: usize = 64;
+
+/// How many whitespace characters `text` ends with.
+fn trailing_whitespace(text: &str) -> usize {
+    text.chars().rev().take_while(|c| c.is_whitespace()).count()
+}
 
 /// How many prompt tokens go through the model in one forward pass; see
 /// [`LocalBackend::prefill`].
@@ -507,11 +517,11 @@ impl LocalBackend {
     }
 
     /// Feed the prompt in chunks of [`PREFILL_CHUNK`] tokens and return the
-    /// logits after the last one. One forward pass over a whole chapter-sized
-    /// prompt builds an attention-score buffer of heads × n × n floats (about
-    /// 13 GB for 10,000 tokens on the 8B model), which Metal refuses to
-    /// allocate; in chunks it stays under a gigabyte, and the KV cache carries
-    /// each chunk into the next.
+    /// logits after the last one. A pass over a whole chapter-sized prompt
+    /// builds activations and a causal mask in proportion to the prompt (on
+    /// candle's unpatched Metal path, an attention-score buffer of about 13 GB
+    /// for 10,000 tokens on 8B); in chunks they stay small, and the KV cache
+    /// carries each chunk into the next.
     fn prefill(&self, model: &mut Qwen3, prompt: &[u32]) -> Result<Vec<f32>, AiError> {
         let mut logits = Vec::new();
         for (i, chunk) in prompt.chunks(PREFILL_CHUNK).enumerate() {
@@ -571,6 +581,15 @@ impl LocalBackend {
             // The value starts at once: whitespace before it is where a reasoning
             // model pads, and a run of it can use up the whole token budget.
             if prev.is_empty() && piece.starts_with(char::is_whitespace) {
+                continue;
+            }
+            // JSON allows any amount of whitespace between tokens, and greedy
+            // decoding can fall into emitting nothing else: Qwen3 8B padded one
+            // continuity answer with 8,000 spaces until it ran out of tokens
+            // (#1358). Past a short run, take the best token that adds content.
+            if piece.chars().all(char::is_whitespace)
+                && trailing_whitespace(&prev) + piece.chars().count() > MAX_WHITESPACE_RUN
+            {
                 continue;
             }
             if constraint.pick(std::iter::once((id, piece))).is_some() {
