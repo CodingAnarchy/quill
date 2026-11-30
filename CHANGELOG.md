@@ -23,6 +23,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   syllable is colored like the other licences, so you can see where a passage
   loosens.
 
+### Fixed
+
+- AI passes on the larger local models (Qwen3 8B and 14B) now return their
+  results. They spent their whole output on blank lines where their hidden
+  reasoning would go and failed before writing an answer; Quill now turns that
+  reasoning off the way the model's own template does.
+
 ## [1.4.1] - 2026-11-16
 
 Quill now pushes and pulls over HTTPS wherever `git` itself can, and a long

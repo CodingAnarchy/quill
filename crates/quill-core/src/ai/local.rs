@@ -5,11 +5,15 @@
 //! The on-device family is **Qwen3 dense** (#789), loaded through candle 0.11's
 //! `quantized_qwen3` path (drop-in `from_gguf`/`forward`, verified on Metal in
 //! #735). Qwen3 is a hybrid *reasoning* model: by default it prefixes its answer
-//! with a `<think>…</think>` block. That's fine for the constrained path (the
-//! schema rejects `<think>` from the first token, so it can never appear), but on
-//! the **unconstrained** path it would surface raw chain-of-thought as prose — so
-//! we disable it with Qwen3's `/no_think` soft switch in the prompt and strip any
-//! residual `<think>…</think>` span before returning ([`strip_think`]).
+//! with a `<think>…</think>` block. Every request turns that off the way Qwen3's
+//! own chat template does with thinking disabled: the `/no_think` soft switch in
+//! the system prompt, and the assistant turn prefilled with an empty
+//! `<think>\n\n</think>\n\n` block, so the model starts on the answer. Without the
+//! prefill, the constrained path broke on the larger models: the schema rejects
+//! `<think>`, so Qwen3 8B and 14B padded with whitespace where the block would go
+//! and ran out of tokens before the JSON began. Any residual
+//! `<think>…</think>` span in an unconstrained answer is still stripped
+//! ([`strip_think`]), and a constrained answer may not open with whitespace.
 //!
 //! Structured output is enforced by [`crate::ai::constrain`]: when a request
 //! carries a `json_schema`, the decode loop only ever accepts a token that keeps
@@ -32,6 +36,10 @@ use crate::ai::constrain::Constraint;
 use crate::ai::model_select::{self, Accel, Hardware, STANDARD_CONTEXT_TOKENS};
 use crate::ai::tool_loop::{self, Converse, Turn};
 use crate::ai::{AiError, Backend, Request, Response, Usage};
+
+/// The empty reasoning block Qwen3's chat template writes for a turn with
+/// thinking off, prefilled into every prompt so the model answers directly.
+const EMPTY_THINK: &str = "<think>\n\n</think>\n\n";
 
 /// Qwen end-of-turn / end-of-text tokens (stop signals for unconstrained decode).
 const EOS_TOKENS: [u32; 2] = [151645, 151643]; // <|im_end|>, <|endoftext|>
@@ -109,30 +117,23 @@ impl LocalBackend {
     /// the user turn, since the local backend has no separate cached block).
     ///
     /// Qwen3 is a hybrid reasoning model that emits a `<think>…</think>` block by
-    /// default. On the **unconstrained** path (`no_think == true`, i.e. no schema
-    /// is active) we append Qwen3's `/no_think` soft switch to the system prompt so
-    /// the model skips reasoning and answers directly — the documented way to turn
-    /// thinking off without a custom chat template. The constrained path leaves the
-    /// prompt untouched: the schema already rejects `<think>` from the first token,
-    /// so the reasoning block can never appear, and we don't want to perturb the
-    /// structured decode.
-    fn prompt(req: &Request, no_think: bool) -> String {
+    /// default. Thinking is off for every request, as Qwen3's template has it
+    /// with `enable_thinking=False`: `/no_think` closes the system prompt, and
+    /// the assistant turn opens with the empty [`EMPTY_THINK`] block already
+    /// written, so the first generated token is the answer's.
+    fn prompt(req: &Request) -> String {
         let base = req
             .system
             .as_deref()
             .unwrap_or("You are a helpful assistant.");
-        let system = if no_think {
-            format!("{base}\n/no_think")
-        } else {
-            base.to_string()
-        };
+        let system = format!("{base}\n/no_think");
         let user = if req.cached_context.is_empty() {
             req.user.clone()
         } else {
             format!("{}\n\n{}", req.cached_context, req.user)
         };
         format!(
-            "<|im_start|>system\n{system}<|im_end|>\n<|im_start|>user\n{user}<|im_end|>\n<|im_start|>assistant\n"
+            "<|im_start|>system\n{system}<|im_end|>\n<|im_start|>user\n{user}<|im_end|>\n<|im_start|>assistant\n{EMPTY_THINK}"
         )
     }
 }
@@ -158,9 +159,8 @@ fn strip_think(text: &str) -> String {
 
 impl Backend for LocalBackend {
     fn complete(&self, req: &Request) -> Result<Response, AiError> {
-        // Unconstrained (no schema) → disable Qwen3's <think> reasoning (#789).
-        let no_think = req.json_schema.is_none();
-        let prompt = Self::prompt(req, no_think);
+        // Qwen3's reasoning is off for every request (#789).
+        let prompt = Self::prompt(req);
         let prompt_ids = self
             .tokenizer
             .encode(prompt, true)
@@ -328,6 +328,11 @@ impl LocalBackend {
             let Some(piece) = whole.strip_prefix(&prev) else {
                 continue; // detokenization wasn't a clean extension — skip this candidate
             };
+            // The value starts at once: whitespace before it is where a reasoning
+            // model pads, and a run of it can use up the whole token budget.
+            if prev.is_empty() && piece.starts_with(char::is_whitespace) {
+                continue;
+            }
             if constraint.pick(std::iter::once((id, piece))).is_some() {
                 return Ok(Some(id));
             }
@@ -549,8 +554,8 @@ mod tests {
         let backend =
             LocalBackend::load(gguf.to_str().unwrap(), tok.to_str().unwrap()).expect("load");
 
-        // 1) The CONSTRAINED-JSON path must still yield schema-valid JSON — the
-        //    constraint rejects <think> from the first token, so it's unaffected.
+        // 1) The CONSTRAINED-JSON path must yield schema-valid JSON, starting at
+        //    once after the prefilled empty think block.
         let schema = json!({
             "type": "object",
             "properties": {"name": {"type": "string"}, "kind": {"enum": ["person", "place"]}},
@@ -576,7 +581,7 @@ mod tests {
         );
 
         // 2) The UNCONSTRAINED path must answer without any <think> leaking through
-        //    (/no_think + strip_think). We don't judge the prose, only that no raw
+        //    (/no_think, the prefilled block, and strip_think). We don't judge the prose, only that no raw
         //    chain-of-thought tag survives.
         let qa = Request {
             system: Some("Answer in one short sentence.".into()),
