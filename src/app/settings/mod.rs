@@ -81,6 +81,15 @@ impl App {
                 Command::OpenSettingPicker(SettingPicker::AutoHistory),
             ),
             PaletteItem::new(
+                "AI commit messages",
+                format!(
+                    "Currently: {}. The local model drafts each commit's message from the diff; \
+                     the diff stays on this computer",
+                    on_off(self.ai.commit_messages)
+                ),
+                Command::OpenSettingPicker(SettingPicker::AiCommitMessages),
+            ),
+            PaletteItem::new(
                 "Theme colors…",
                 "Override individual [theme] colors, applied live",
                 Command::OpenSettingPicker(SettingPicker::ThemeColors),
@@ -106,6 +115,13 @@ impl App {
                 vec![
                     PaletteItem::new("On", "", Command::SetAutoHistory(true)),
                     PaletteItem::new("Off", "", Command::SetAutoHistory(false)),
+                ],
+            ),
+            SettingPicker::AiCommitMessages => self.open_palette(
+                "AI commit messages",
+                vec![
+                    PaletteItem::new("On", "", Command::SetAiCommitMessages(true)),
+                    PaletteItem::new("Off", "", Command::SetAiCommitMessages(false)),
                 ],
             ),
         }
@@ -211,6 +227,21 @@ impl App {
             "Automatic version history off. The history so far is kept."
         };
         self.persist_config_setting("history", "automatic", &on.to_string(), note);
+    }
+
+    /// Turn local-AI commit message drafts on or off, `[ai] commit_messages`.
+    /// The live config reload doesn't re-read `[ai]`, so the session takes the
+    /// choice here too, before the menu reopens showing it.
+    pub(crate) fn set_ai_commit_messages(&mut self, on: bool) {
+        self.ai.commit_messages = on;
+        let note = match (on, self.ai.enabled) {
+            (false, _) => "AI commit messages off.",
+            (true, true) => "AI commit messages on: the local model drafts each commit's message.",
+            (true, false) => {
+                "AI commit messages on. Enable AI assistance (Ctrl-K) for the local model to draft them."
+            }
+        };
+        self.persist_config_setting("ai", "commit_messages", &on.to_string(), note);
     }
 
     /// Set the `[theme] name` (#592): `index` indexes [`THEME_NAMES`]. Spliced +

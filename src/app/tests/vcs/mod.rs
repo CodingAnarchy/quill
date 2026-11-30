@@ -4,6 +4,7 @@
 
 use super::*;
 
+mod commit_message;
 mod filter;
 mod history;
 mod milestones;

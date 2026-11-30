@@ -89,6 +89,27 @@ colorized diff of exactly what the commit will capture — so you never commit
 blind. Confirm the review and Quill asks for a commit message. With nothing
 changed since the last commit it says so and does nothing.
 
+### Drafted commit messages
+
+Turn on **Settings → AI commit messages** (or `commit_messages = true` under
+`[ai]`) and Quill drafts the message for you. Confirm the review, the local
+model reads the changed files and the diff, and the message prompt opens with a
+one-line summary such as *Revise the opening of chapter 3*. Edit it, or press
+Enter to commit it as written. Nothing is committed until you do.
+
+- **Always on this computer.** The draft runs on the local model whatever
+  `backend` is set to, so an unpublished book's diff never goes to a cloud
+  service for a log line. It uses the smallest of your `local_models`, or the
+  recommended model when none are set, and needs AI turned on and a build with
+  the local model (`--features local`).
+- **Only a log line.** The model is told to say what changed and where, never
+  to quote the new text, suggest anything, or write prose for the book.
+- **Long diffs.** Only the first 12,000 bytes of the diff are read, which is
+  plenty to name what changed.
+- **When it can't draft.** If the local model isn't available or another AI
+  request is running, the prompt opens empty, labelled "no AI draft", and the
+  reason shows in the status bar once it closes.
+
 A commit is the unit everything else builds on: a milestone marks one, a draft
 branches from one, and sync and draft-merge only run on a clean (committed) tree —
 Quill asks you to commit first rather than risk overwriting unsaved words.
