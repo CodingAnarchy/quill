@@ -159,6 +159,29 @@ rather than to a local long-context model. Even at 40k, Qwen3's larger KV cache
 context memory-hungry, so the recommendation is sized against a realistic working
 window and the in-editor manager (#379) surfaces each model's peak footprint.
 
+**Reasoning on a local model (#1355):** Qwen3 can think before it answers, and
+the passes that connect things across chapters use it on-device:
+
+- timeline and continuity (and its incremental revise),
+- plot threads (and its incremental revise),
+- foreshadowing,
+- asking a question about the manuscript.
+
+Every other request answers straight away, as before: commit message drafts,
+the thesaurus and name lookups, the assistant's choice of tool, and the other
+analysis passes. The status bar reads `⟳ local · thinking` while the model
+reasons, then `⟳ local` while it writes the answer. The reasoning itself is
+never shown or saved; the pass returns the same findings it always did.
+
+Thinking costs time. A pass thinks for at most 1,024 tokens, and the model
+usually stops well short of that: in testing on an M5, a short continuity check
+thought for about 200 to 300 tokens and took about 20 seconds on Qwen3 8B and
+26 on 14B, against 10 to 15 seconds for a short pass without reasoning. A pass that spends the whole budget waits about a minute longer
+on 8B and a minute and a half on 14B. When the manuscript nearly fills the
+window, the pass thinks less, or not at all, rather than failing. The smallest
+models reason poorly, so for these passes 8B or larger is worth the download.
+The Claude backend is unchanged.
+
 **Oversized full-book scans when offline (#849):** normal routing sends a pass
 too big for the local window to Claude with a notice, but `offline = true` has no
 cloud to fall back to. Quill handles the oversized case two ways rather than

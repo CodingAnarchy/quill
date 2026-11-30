@@ -5,7 +5,7 @@
 //! The on-device family is **Qwen3 dense** (#789), loaded through candle 0.11's
 //! `quantized_qwen3` path (drop-in `from_gguf`/`forward`, verified on Metal in
 //! #735). Qwen3 is a hybrid *reasoning* model: by default it prefixes its answer
-//! with a `<think>…</think>` block. Every request turns that off the way Qwen3's
+//! with a `<think>…</think>` block. A request turns that off the way Qwen3's
 //! own chat template does with thinking disabled: the `/no_think` soft switch in
 //! the system prompt, and the assistant turn prefilled with an empty
 //! `<think>\n\n</think>\n\n` block, so the model starts on the answer. Without the
@@ -14,6 +14,15 @@
 //! and ran out of tokens before the JSON began. Any residual
 //! `<think>…</think>` span in an unconstrained answer is still stripped
 //! ([`strip_think`]), and a constrained answer may not open with whitespace.
+//!
+//! A request marked [`Request::reasoning`] (the heavy cross-chapter passes,
+//! #1355) thinks first instead. The prompt drops `/no_think` and opens the
+//! assistant turn inside `<think>`; the model reasons, unconstrained and sampled,
+//! until it writes `</think>` or spends its budget (at most
+//! [`THINK_BUDGET_TOKENS`], less when the manuscript fills the window). The
+//! backend then closes the block itself and decodes the answer exactly as above,
+//! constrained when there's a schema. Only the answer's tokens are returned, so
+//! the thinking never reaches the author.
 //!
 //! Structured output is enforced by [`crate::ai::constrain`]: when a request
 //! carries a `json_schema`, the decode loop only ever accepts a token that keeps
@@ -25,10 +34,12 @@
 //! (the backend's own paths plus the `#[ignore]`d integration tests), so it needs
 //! no `dead_code` allowance (#406).
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use candle_core::quantized::gguf_file;
 use candle_core::{Device, Tensor};
+use candle_transformers::generation::{LogitsProcessor, Sampling};
 use candle_transformers::models::quantized_qwen3::ModelWeights as Qwen3;
 use tokenizers::Tokenizer;
 
@@ -41,6 +52,36 @@ use crate::ai::{AiError, Backend, Request, Response, Usage};
 /// thinking off, prefilled into every prompt so the model answers directly.
 const EMPTY_THINK: &str = "<think>\n\n</think>\n\n";
 
+/// The assistant turn's opening for a reasoning request (#1355): the model
+/// starts inside its reasoning block.
+const OPEN_THINK: &str = "<think>\n";
+
+/// What closes the reasoning block before the answer, fed whether the model
+/// ended its reasoning or ran out of budget.
+const CLOSE_THINK: &str = "\n</think>\n\n";
+
+/// The most a reasoning request may think, in tokens (#1355). Enough for the
+/// model to work through a pass: on an M5 the 8B model thinks at about 18
+/// tokens a second and the 14B at about 11, so a pass that spends the whole
+/// budget waits about a minute or a minute and a half longer.
+const THINK_BUDGET_TOKENS: u32 = 1024;
+
+/// Below this much room left in the window, a reasoning request answers straight
+/// away: a sliver of thinking cut off mid-thought helps nothing.
+const MIN_THINK_TOKENS: u32 = 128;
+
+/// Qwen3's recommended sampling for thinking mode (temperature 0.6, top-k 20,
+/// top-p 0.95), from its model card.
+const THINK_SAMPLING: Sampling = Sampling::TopKThenTopP {
+    k: 20,
+    p: 0.95,
+    temperature: 0.6,
+};
+
+/// A fixed seed for the thinking sampler, so the same request reasons the same
+/// way each time.
+const THINK_SEED: u64 = 1355;
+
 /// Qwen end-of-turn / end-of-text tokens (stop signals for unconstrained decode).
 const EOS_TOKENS: [u32; 2] = [151645, 151643]; // <|im_end|>, <|endoftext|>
 
@@ -50,6 +91,8 @@ pub struct LocalBackend {
     model: Mutex<Qwen3>,
     tokenizer: Tokenizer,
     device: Device,
+    /// Set while a reasoning request is thinking (#1355), for the status bar.
+    thinking: AtomicBool,
 }
 
 impl LocalBackend {
@@ -110,6 +153,7 @@ impl LocalBackend {
             model: Mutex::new(model),
             tokenizer,
             device,
+            thinking: AtomicBool::new(false),
         })
     }
 
@@ -122,19 +166,106 @@ impl LocalBackend {
     /// the assistant turn opens with the empty [`EMPTY_THINK`] block already
     /// written, so the first generated token is the answer's.
     fn prompt(req: &Request) -> String {
+        Self::chat(req, "\n/no_think", EMPTY_THINK)
+    }
+
+    /// The prompt for a reasoning request (#1355): no `/no_think`, and the
+    /// assistant turn opened with `<think>` so the model starts on its reasoning.
+    fn reasoning_prompt(req: &Request) -> String {
+        Self::chat(req, "", OPEN_THINK)
+    }
+
+    /// The chat template around `req`, with `switch` closing the system prompt
+    /// and `prefill` opening the assistant turn.
+    fn chat(req: &Request, switch: &str, prefill: &str) -> String {
         let base = req
             .system
             .as_deref()
             .unwrap_or("You are a helpful assistant.");
-        let system = format!("{base}\n/no_think");
         let user = if req.cached_context.is_empty() {
             req.user.clone()
         } else {
             format!("{}\n\n{}", req.cached_context, req.user)
         };
         format!(
-            "<|im_start|>system\n{system}<|im_end|>\n<|im_start|>user\n{user}<|im_end|>\n<|im_start|>assistant\n{EMPTY_THINK}"
+            "<|im_start|>system\n{base}{switch}<|im_end|>\n<|im_start|>user\n{user}<|im_end|>\n<|im_start|>assistant\n{prefill}"
         )
+    }
+
+    fn encode(&self, text: &str, special: bool) -> Result<Vec<u32>, AiError> {
+        Ok(self
+            .tokenizer
+            .encode(text, special)
+            .map_err(|e| internal(format!("encode: {e}")))?
+            .get_ids()
+            .to_vec())
+    }
+
+    /// The prompt tokens for `req`, and the thinking plan when it reasons: the
+    /// reasoning prompt with a budget that fits the window, or the plain prompt
+    /// when the request doesn't reason or the window leaves too little room.
+    fn plan(&self, req: &Request) -> Result<(Vec<u32>, Option<Think>), AiError> {
+        if req.reasoning {
+            if let Some(close_id) = self.tokenizer.token_to_id("</think>") {
+                let ids = self.encode(&Self::reasoning_prompt(req), true)?;
+                let close = self.encode(CLOSE_THINK, false)?;
+                let budget = think_budget(
+                    ids.len(),
+                    req.max_tokens,
+                    close.len(),
+                    STANDARD_CONTEXT_TOKENS,
+                );
+                if let Some(budget) = budget {
+                    return Ok((
+                        ids,
+                        Some(Think {
+                            close_id,
+                            close,
+                            budget,
+                        }),
+                    ));
+                }
+            }
+        }
+        Ok((self.encode(&Self::prompt(req), true)?, None))
+    }
+}
+
+/// How a reasoning request thinks (#1355): the `</think>` token that ends the
+/// reasoning, the tokens that close the block before the answer, and how many
+/// tokens it may think for.
+struct Think {
+    close_id: u32,
+    close: Vec<u32>,
+    budget: u32,
+}
+
+/// The thinking budget for a reasoning request (#1355), or `None` when the
+/// window leaves less than [`MIN_THINK_TOKENS`] after the prompt, the answer, and
+/// the closing tokens. The manuscript and the answer come first: a pass that
+/// nearly fills the window reasons less, or answers straight away, rather than
+/// failing or rerouting.
+fn think_budget(prompt: usize, answer: u32, close: usize, window: u32) -> Option<u32> {
+    let used = prompt as u64 + u64::from(answer) + close as u64;
+    let room = u64::from(window).saturating_sub(used);
+    let budget = room.min(u64::from(THINK_BUDGET_TOKENS)) as u32;
+    (budget >= MIN_THINK_TOKENS).then_some(budget)
+}
+
+/// Marks the backend as thinking for as long as it lives, so an early return
+/// can't leave the status bar saying the model is still thinking.
+struct Thinking<'a>(&'a AtomicBool);
+
+impl<'a> Thinking<'a> {
+    fn start(flag: &'a AtomicBool) -> Self {
+        flag.store(true, Ordering::Relaxed);
+        Self(flag)
+    }
+}
+
+impl Drop for Thinking<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Relaxed);
     }
 }
 
@@ -159,14 +290,8 @@ fn strip_think(text: &str) -> String {
 
 impl Backend for LocalBackend {
     fn complete(&self, req: &Request) -> Result<Response, AiError> {
-        // Qwen3's reasoning is off for every request (#789).
-        let prompt = Self::prompt(req);
-        let prompt_ids = self
-            .tokenizer
-            .encode(prompt, true)
-            .map_err(|e| internal(format!("encode: {e}")))?
-            .get_ids()
-            .to_vec();
+        // Qwen3's reasoning is off unless the request asks for it (#789, #1355).
+        let (prompt_ids, think) = self.plan(req)?;
 
         // Pre-flight window guard (#849): a prompt longer than the model's context
         // window overflows candle's KV cache / position embeddings and dies with an
@@ -196,6 +321,20 @@ impl Backend for LocalBackend {
 
         // Prompt pass → logits for the first generated token.
         let mut logits = self.step(&mut model, &prompt_ids, 0)?;
+        let mut pos = prompt_ids.len();
+
+        // A reasoning request thinks first, unconstrained and never returned.
+        let thought = match &think {
+            Some(think) => {
+                let thought = self.think(&mut model, think, &mut logits, &mut pos)?;
+                // Close the block whether the model ended it or the budget did,
+                // so the answer starts on a fresh line after `</think>`.
+                logits = self.step(&mut model, &think.close, pos)?;
+                pos += think.close.len();
+                thought
+            }
+            None => 0,
+        };
 
         let mut generated: Vec<u32> = Vec::new();
         for _ in 0..req.max_tokens {
@@ -214,7 +353,8 @@ impl Backend for LocalBackend {
             if constraint.as_ref().is_some_and(Constraint::is_complete) {
                 break; // a complete schema-valid value
             }
-            logits = self.step(&mut model, &[next], prompt_ids.len() + generated.len() - 1)?;
+            logits = self.step(&mut model, &[next], pos)?;
+            pos += 1;
         }
 
         let text = match &constraint {
@@ -233,7 +373,7 @@ impl Backend for LocalBackend {
         Ok(Response {
             text,
             usage: Usage {
-                output_tokens: generated.len() as u32,
+                output_tokens: thought + generated.len() as u32,
                 ..Usage::default()
             },
         })
@@ -241,6 +381,10 @@ impl Backend for LocalBackend {
 
     fn as_converse(&self) -> Option<&dyn Converse> {
         Some(self)
+    }
+
+    fn is_thinking(&self) -> bool {
+        self.thinking.load(Ordering::Relaxed)
     }
 }
 
@@ -280,6 +424,7 @@ impl Converse for LocalBackend {
             model: body["model"].as_str().unwrap_or("auto").to_string(),
             max_tokens: body["max_tokens"].as_u64().unwrap_or(1024) as u32,
             json_schema: Some(tool_loop::choice_schema(&names)),
+            reasoning: false,
         };
         let resp = self.complete(&req)?;
         tool_loop::parse_choice_turn(&resp.text)
@@ -287,6 +432,40 @@ impl Converse for LocalBackend {
 }
 
 impl LocalBackend {
+    /// The thinking phase of a reasoning request (#1355): sample the reasoning,
+    /// feeding each token back, until the model writes `</think>`, ends its
+    /// turn, or spends the budget. Leaves `logits` and `pos` after the last token
+    /// fed; the caller closes the block. Returns how many tokens it thought for.
+    ///
+    /// It samples where the answer decodes greedily: Qwen3 loops on greedy
+    /// decoding in thinking mode, so this uses the model card's recommended
+    /// thinking settings, with a fixed seed so a pass is repeatable.
+    fn think(
+        &self,
+        model: &mut Qwen3,
+        think: &Think,
+        logits: &mut Vec<f32>,
+        pos: &mut usize,
+    ) -> Result<u32, AiError> {
+        let _thinking = Thinking::start(&self.thinking);
+        let mut sampler = LogitsProcessor::from_sampling(THINK_SEED, THINK_SAMPLING);
+        let mut thought = 0;
+        while thought < think.budget {
+            let scores = Tensor::new(logits.as_slice(), &Device::Cpu)
+                .map_err(|e| internal(format!("logits tensor: {e}")))?;
+            let next = sampler
+                .sample(&scores)
+                .map_err(|e| internal(format!("sample: {e}")))?;
+            if next == think.close_id || EOS_TOKENS.contains(&next) {
+                break;
+            }
+            *logits = self.step(model, &[next], *pos)?;
+            *pos += 1;
+            thought += 1;
+        }
+        Ok(thought)
+    }
+
     /// One forward pass; returns the last position's logits as `f32`.
     fn step(&self, model: &mut Qwen3, tokens: &[u32], pos: usize) -> Result<Vec<f32>, AiError> {
         let input = Tensor::new(tokens, &self.device)
@@ -328,6 +507,13 @@ impl LocalBackend {
             let Some(piece) = whole.strip_prefix(&prev) else {
                 continue; // detokenization wasn't a clean extension — skip this candidate
             };
+            // A token that adds no text (an end-of-turn or other special token,
+            // which decodes to nothing) can't move the value forward; accepting
+            // it lets a model that wants to stop fill the budget with them and
+            // leave the JSON unfinished (#1355).
+            if piece.is_empty() {
+                continue;
+            }
             // The value starts at once: whitespace before it is where a reasoning
             // model pads, and a run of it can use up the whole token budget.
             if prev.is_empty() && piece.starts_with(char::is_whitespace) {
@@ -475,213 +661,4 @@ fn download_error(model: &model_select::Model, cause: impl std::fmt::Display) ->
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn preflight_refuses_an_oversized_prompt_before_candle() {
-        // At/under the window: allowed (candle can hold it).
-        assert!(preflight_window(0, STANDARD_CONTEXT_TOKENS).is_ok());
-        assert!(
-            preflight_window(STANDARD_CONTEXT_TOKENS as usize, STANDARD_CONTEXT_TOKENS).is_ok()
-        );
-        // Over the window: refused with an actionable NotConfigured, never handed to
-        // `forward` to die with an opaque error (#849).
-        let over = STANDARD_CONTEXT_TOKENS as usize + 1;
-        let err = preflight_window(over, STANDARD_CONTEXT_TOKENS).unwrap_err();
-        assert!(matches!(err, AiError::NotConfigured(_)));
-        let msg = err.to_string();
-        assert!(msg.contains(&over.to_string()), "states the size: {msg}");
-        assert!(msg.contains("40960"), "states the window: {msg}");
-        assert!(msg.contains("offline"), "names the remedy: {msg}");
-    }
-
-    #[test]
-    fn rank_desc_orders_by_logit() {
-        let logits = [0.1, 0.9, 0.3, 0.7, 0.2];
-        assert_eq!(rank_desc(&logits), vec![1, 3, 2, 4, 0]);
-        assert_eq!(argmax(&logits), 1);
-    }
-
-    #[test]
-    fn detect_hardware_reports_some_memory() {
-        let hw = detect_hardware();
-        assert!(hw.total_ram_gb >= 1, "should detect at least 1 GB of RAM");
-        // A probed GPU pool, when present, is positive; CPU carries none.
-        if let Some(mem) = hw.device_mem_gb {
-            assert!(mem > 0.0, "probed device memory should be positive");
-        }
-    }
-
-    #[test]
-    fn strip_think_removes_qwen3_reasoning_from_unconstrained_prose() {
-        // A leading <think>…</think> block is dropped, the answer kept (#789).
-        assert_eq!(
-            strip_think("<think>\nlet me reason...\n</think>\n\nAldermoor is a port."),
-            "Aldermoor is a port."
-        );
-        // The empty block Qwen3 emits under /no_think is stripped to just the answer.
-        assert_eq!(
-            strip_think("<think>\n\n</think>\n\nA quiet town."),
-            "A quiet town."
-        );
-        // No reasoning block → returned as-is (only leading whitespace trimmed).
-        assert_eq!(strip_think("  Just an answer."), "Just an answer.");
-        // An unterminated block means the whole reply was reasoning → nothing to show.
-        assert_eq!(strip_think("<think>\nstill thinking, cut off"), "");
-    }
-
-    /// End-to-end of the #85 acquisition path: download a Qwen3 dense model via
-    /// `hf-hub` and generate schema-valid JSON, then confirm the unconstrained path
-    /// answers *without* leaking `<think>` reasoning (#789). Forces the smallest
-    /// model (Qwen3-0.6B Q8_0, ~640 MB) so it's a modest download. Ignored (needs
-    /// network + disk + Metal); run with:
-    /// `cargo test --features local auto_download -- --ignored --nocapture`
-    #[test]
-    #[ignore = "integration: needs network / a downloaded model; not hermetic"]
-    fn auto_download_then_generate() {
-        let m = &model_select::MODELS[0]; // 0.6B Q8_0 — keep the download small
-        let hub = build_hub().expect("hf-hub");
-        let gguf = hub
-            .model(m.gguf_repo.into())
-            .get(m.gguf_file)
-            .expect("download gguf");
-        let tok = hub
-            .model(m.tokenizer_repo.into())
-            .get("tokenizer.json")
-            .expect("download tokenizer");
-        let backend =
-            LocalBackend::load(gguf.to_str().unwrap(), tok.to_str().unwrap()).expect("load");
-
-        // 1) The CONSTRAINED-JSON path must yield schema-valid JSON, starting at
-        //    once after the prefilled empty think block.
-        let schema = json!({
-            "type": "object",
-            "properties": {"name": {"type": "string"}, "kind": {"enum": ["person", "place"]}},
-            "required": ["name", "kind"]
-        });
-        let req = Request {
-            system: Some("Return JSON describing the subject.".into()),
-            cached_context: String::new(),
-            user: "The city of Aldermoor.".into(),
-            model: "auto".into(),
-            max_tokens: 256,
-            json_schema: Some(schema),
-        };
-        let resp = backend.complete(&req).expect("completion");
-        println!("AUTO CONSTRAINED OUTPUT: {}", resp.text);
-        let parsed: serde_json::Value = serde_json::from_str(&resp.text).expect("valid JSON");
-        assert!(parsed["name"].is_string());
-        assert!(["person", "place"].contains(&parsed["kind"].as_str().unwrap()));
-        assert!(
-            !resp.text.contains("<think>"),
-            "the constrained path never emits a reasoning tag: {}",
-            resp.text
-        );
-
-        // 2) The UNCONSTRAINED path must answer without any <think> leaking through
-        //    (/no_think, the prefilled block, and strip_think). We don't judge the prose, only that no raw
-        //    chain-of-thought tag survives.
-        let qa = Request {
-            system: Some("Answer in one short sentence.".into()),
-            cached_context: String::new(),
-            user: "What is the capital of France?".into(),
-            model: "auto".into(),
-            max_tokens: 256,
-            json_schema: None,
-        };
-        let ans = backend.complete(&qa).expect("completion");
-        println!("AUTO UNCONSTRAINED OUTPUT: {}", ans.text);
-        assert!(
-            !ans.text.contains("<think>") && !ans.text.contains("</think>"),
-            "no reasoning block should reach the author: {}",
-            ans.text
-        );
-    }
-
-    /// End-to-end: load a real Qwen GGUF and generate schema-valid JSON. Ignored
-    /// because it needs a model on disk — set the paths and run:
-    /// `QUILL_LOCAL_GGUF=…/qwen.gguf QUILL_LOCAL_TOKENIZER=…/tokenizer.json \
-    ///  cargo test --features local local_backend -- --ignored --nocapture`
-    #[test]
-    #[ignore = "integration: needs network / a downloaded model; not hermetic"]
-    fn local_backend_produces_schema_valid_json() {
-        let gguf = std::env::var("QUILL_LOCAL_GGUF").expect("QUILL_LOCAL_GGUF");
-        let tok = std::env::var("QUILL_LOCAL_TOKENIZER").expect("QUILL_LOCAL_TOKENIZER");
-        let backend = LocalBackend::load(&gguf, &tok).expect("load model");
-
-        let schema = json!({
-            "type": "object",
-            "properties": {
-                "name": {"type": "string"},
-                "role": {"enum": ["protagonist", "antagonist", "minor"]},
-                "traits": {"type": "array", "items": {"type": "string"}}
-            },
-            "required": ["name", "role", "traits"]
-        });
-        let req = Request {
-            system: Some("Extract the protagonist from the passage as JSON.".into()),
-            cached_context: String::new(),
-            user:
-                "Mara Vance had spent thirty winters in the lightsteel mines, her hands scarred, \
-                   her temper short, but her loyalty to the miners absolute."
-                    .into(),
-            model: "local-qwen".into(),
-            max_tokens: 200,
-            json_schema: Some(schema),
-        };
-
-        let resp = backend.complete(&req).expect("completion");
-        println!("LOCAL OUTPUT: {}", resp.text);
-        // The whole point: the reply parses and matches the schema shape.
-        let parsed: serde_json::Value = serde_json::from_str(&resp.text).expect("valid JSON");
-        assert!(parsed["name"].is_string());
-        assert!(["protagonist", "antagonist", "minor"].contains(&parsed["role"].as_str().unwrap()));
-        assert!(parsed["traits"].is_array());
-    }
-
-    /// Assistant tool-use on the local backend (#310): given a loop body with
-    /// tools, `respond` returns a parsed [`Turn`] whose tool call (if any) is one
-    /// of the offered tools — constrained decoding can't emit an off-list action.
-    /// Ignored (needs a model on disk); run with:
-    /// `QUILL_LOCAL_GGUF=… QUILL_LOCAL_TOKENIZER=… \
-    ///  cargo test --features local local_assistant -- --ignored --nocapture`
-    #[test]
-    #[ignore = "integration: needs network / a downloaded model; not hermetic"]
-    fn local_assistant_tool_use_picks_a_valid_action() {
-        let gguf = std::env::var("QUILL_LOCAL_GGUF").expect("QUILL_LOCAL_GGUF");
-        let tok = std::env::var("QUILL_LOCAL_TOKENIZER").expect("QUILL_LOCAL_TOKENIZER");
-        let backend = LocalBackend::load(&gguf, &tok).expect("load model");
-
-        let tools = vec![
-            json!({ "name": "save", "description": "Save the chapter", "input_schema": { "type": "object", "properties": {} } }),
-            json!({ "name": "report:progress", "description": "Open the progress report", "input_schema": { "type": "object", "properties": {} } }),
-        ];
-        let body = tool_loop::build_body(
-            "auto",
-            Some("You are the authorial assistant. You cannot write or edit prose."),
-            &[json!({ "role": "user", "content": [{ "type": "text", "text": "Save my work." }] })],
-            &tools,
-            256,
-        );
-
-        let turn = backend.respond(&body).expect("a parsed turn");
-        match turn {
-            Turn::ToolCalls(calls) => {
-                println!(
-                    "LOCAL ASSISTANT CALLED: {:?}",
-                    calls.iter().map(|c| &c.name).collect::<Vec<_>>()
-                );
-                for c in &calls {
-                    assert!(
-                        ["save", "report:progress"].contains(&c.name.as_str()),
-                        "off-list: {}",
-                        c.name
-                    );
-                }
-            }
-            Turn::Final(text) => println!("LOCAL ASSISTANT REPLIED: {text}"),
-        }
-    }
-}
+mod tests;

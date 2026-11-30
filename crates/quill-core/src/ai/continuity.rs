@@ -118,6 +118,7 @@ pub fn build_request(manuscript: String, model: &str) -> Request {
         model,
         schema(),
     )
+    .with_reasoning()
 }
 
 /// Parse a structured continuity reply.
@@ -153,6 +154,7 @@ pub fn build_incremental_request(
         changed_chapters,
         model,
     )
+    .with_reasoning()
 }
 
 pub fn parse(text: &str) -> Result<Continuity, AiError> {

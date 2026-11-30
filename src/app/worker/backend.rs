@@ -373,12 +373,23 @@ impl App {
 
     /// A label for the backend a running AI request is using (#372) — `Claude` or
     /// `local` — for the in-flight status indicator. Defaults to the session
-    /// backend's label when nothing is recorded.
+    /// backend's label when nothing is recorded. While a local pass reasons
+    /// before it answers (#1355), it says so, so the longer wait doesn't look
+    /// like a hang.
     pub(crate) fn ai_in_flight_label(&self) -> &'static str {
         match self.ai_in_flight.get().unwrap_or_else(|| self.ai.backend()) {
             ai::BackendKind::Claude => "Claude",
+            ai::BackendKind::Local if self.local_model_thinking() => "local · thinking",
             ai::BackendKind::Local => "local",
         }
+    }
+
+    /// Whether a loaded local model is reasoning right now (#1355). Reads the
+    /// shared model cache, which a load never holds locked (see `build_local`).
+    fn local_model_thinking(&self) -> bool {
+        self.local_backend
+            .lock()
+            .is_ok_and(|cache| cache.values().any(|b| b.is_thinking()))
     }
 
     /// Run an AI action the author confirmed at the routing prompt (#372), on the

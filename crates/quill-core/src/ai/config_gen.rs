@@ -79,6 +79,7 @@ pub fn build_request(description: &str, vocab: &[(String, String)], model: &str)
         model: model.to_string(),
         max_tokens: MAX_TOKENS,
         json_schema: Some(schema(&keys)),
+        reasoning: false,
     }
 }
 

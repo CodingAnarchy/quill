@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- On a local model, the passes that connect things across chapters now reason
+  before they answer: timeline and continuity, plot threads, foreshadowing, and
+  asking a question about the manuscript. The status bar shows `⟳ local ·
+  thinking` while the model works it through. You only ever see the result,
+  never the reasoning. Quick requests (commit messages, the thesaurus, name
+  lookups, the assistant's choice of tool) still answer straight away (#1355).
+
+### Fixed
+
+- A local AI pass no longer stops partway through its JSON when the model
+  reaches for an escape character inside a field name or a fixed value, or
+  tries to end its turn early; it finishes the answer instead.
+
 ## [1.5.0] - 2026-11-30
 
 Quill drafts commit messages on the local model, verse scansion accepts

@@ -326,6 +326,7 @@ mod tests {
             model: "claude-opus-4-8".into(),
             max_tokens: 1024,
             json_schema: None,
+            reasoning: false,
         };
         let body = build_body(&req);
         assert_eq!(body["model"], "claude-opus-4-8");
@@ -349,6 +350,7 @@ mod tests {
             model: "claude-opus-4-8".into(),
             max_tokens: 1024,
             json_schema: Some(json!({ "type": "object" })),
+            reasoning: false,
         };
         let body = build_body(&req);
         assert_eq!(body["output_config"]["format"]["type"], "json_schema");
@@ -443,6 +445,7 @@ mod tests {
             model: "claude-opus-4-8".into(),
             max_tokens: 1024,
             json_schema: None,
+            reasoning: false,
         }
     }
 

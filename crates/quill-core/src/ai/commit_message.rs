@@ -54,6 +54,7 @@ pub fn build_request(changed: &[String], patch: &str, model: &str) -> Request {
         model: model.to_string(),
         max_tokens: MAX_TOKENS,
         json_schema: None,
+        reasoning: false,
     }
 }
 

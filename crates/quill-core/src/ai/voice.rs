@@ -123,6 +123,7 @@ pub fn build_request(manuscript: String, voice_notes: &str, model: &str) -> Requ
         model: model.to_string(),
         max_tokens: MAX_OUTPUT_TOKENS,
         json_schema: Some(schema()),
+        reasoning: false,
     }
 }
 

@@ -119,6 +119,7 @@ pub fn build_request(manuscript: String, marketing: &str, model: &str) -> Reques
         model: model.to_string(),
         max_tokens: MAX_OUTPUT_TOKENS,
         json_schema: Some(schema()),
+        reasoning: false,
     }
 }
 

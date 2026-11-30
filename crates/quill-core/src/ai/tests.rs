@@ -254,3 +254,40 @@ fn parse_json_rejects_every_malformed_shape_as_model_non_compliance() {
         }
     }
 }
+
+#[test]
+fn the_heavy_cross_chapter_passes_reason_on_a_local_model() {
+    let reasoning = [
+        ("continuity", continuity::build_request(String::new(), "m")),
+        (
+            "continuity revision",
+            continuity::build_incremental_request("", "", "m"),
+        ),
+        ("plot", plot::build_request(String::new(), "m")),
+        (
+            "plot revision",
+            plot::build_incremental_request("", "", "m"),
+        ),
+        ("foreshadow", foreshadow::build_request(String::new(), "m")),
+        ("ask", build_qa_request(String::new(), "who?", "m")),
+    ];
+    for (pass, req) in reasoning {
+        assert!(req.reasoning, "{pass} reasons before it answers (#1355)");
+    }
+}
+
+#[test]
+fn light_and_interactive_requests_answer_straight_away() {
+    let quick = [
+        (
+            "commit message",
+            commit_message::build_request(&[], "", "m"),
+        ),
+        ("thesaurus", thesaurus::build_request("dark", "", "m")),
+        ("style", style::build_request(String::new(), "m")),
+        ("characters", character::build_request(String::new(), "m")),
+    ];
+    for (pass, req) in quick {
+        assert!(!req.reasoning, "{pass} stays fast (#1355)");
+    }
+}

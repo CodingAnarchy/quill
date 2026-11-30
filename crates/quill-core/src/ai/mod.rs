@@ -127,6 +127,13 @@ pub trait Backend: Send + Sync {
     fn as_converse(&self) -> Option<&dyn tool_loop::Converse> {
         None
     }
+
+    /// Whether a request on this backend is reasoning right now (#1355), so the
+    /// status bar can say the local model is thinking rather than look hung.
+    /// Only the local backend ever reasons.
+    fn is_thinking(&self) -> bool {
+        false
+    }
 }
 
 /// One completion request. `cached_context` is the large, slowly-changing prefix
@@ -141,6 +148,21 @@ pub struct Request {
     /// response text is guaranteed-valid JSON for the caller to deserialize.
     /// `None` for a free-form reply.
     pub json_schema: Option<serde_json::Value>,
+    /// Whether the local model reasons before it answers (#1355): set by the
+    /// heavy passes that connect things across chapters, where a considered
+    /// answer is worth the wait. The local backend then lets Qwen3 think, within
+    /// a budget, before it writes the answer, and never returns the thinking.
+    /// The Claude backend ignores it.
+    pub reasoning: bool,
+}
+
+impl Request {
+    /// This request with local reasoning on (#1355).
+    #[must_use]
+    pub const fn with_reasoning(mut self) -> Self {
+        self.reasoning = true;
+        self
+    }
 }
 
 /// A completion result: the answer text and token usage.
@@ -424,6 +446,7 @@ pub fn manuscript_request(
         model: model.to_string(),
         max_tokens: MAX_OUTPUT_TOKENS,
         json_schema: Some(schema),
+        reasoning: false,
     }
 }
 
@@ -690,6 +713,7 @@ pub fn build_qa_request(manuscript: String, question: &str, model: &str) -> Requ
         model: model.to_string(),
         max_tokens: 1024,
         json_schema: Some(qa_schema()),
+        reasoning: true,
     }
 }
 
