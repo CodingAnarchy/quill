@@ -36,9 +36,9 @@ const SERIES_STOPWORDS_GUIDANCE: &str =
      carry per-book [analysis] yet. Manage the book as its own project to set its \
      stopwords.";
 
-/// The local reasoning presets (#1355), with what each can add to a pass over
-/// a chapter on a laptop. The timings are the Qwen3 8B measurements in
-/// `docs/ai-features.md` (about 4 tokens a second at chapter scale on an M5).
+/// The local reasoning presets (#1355), with what each can add to a pass on a
+/// laptop. The timings are the Qwen3 8B measurements in `docs/ai-features.md`
+/// (13 to 15 tokens a second at chapter scale on an M5, #1358).
 const REASONING_PRESETS: &[(ai::ReasoningBudget, &str)] = &[
     (
         ai::ReasoningBudget::Tokens(0),
@@ -46,15 +46,15 @@ const REASONING_PRESETS: &[(ai::ReasoningBudget, &str)] = &[
     ),
     (
         ai::ReasoningBudget::Tokens(1024),
-        "Up to about 4 minutes more per chapter on 8B",
+        "Up to about a minute more on 8B",
     ),
     (
         ai::ReasoningBudget::Tokens(2048),
-        "Up to about 8 minutes more per chapter on 8B",
+        "Up to about 2.5 minutes more on 8B",
     ),
     (
         ai::ReasoningBudget::Tokens(4096),
-        "Up to about 16 minutes more per chapter on 8B",
+        "Up to about 5 minutes more on 8B",
     ),
     (
         ai::ReasoningBudget::Unlimited,

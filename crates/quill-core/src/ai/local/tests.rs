@@ -38,6 +38,13 @@ fn a_prompt_past_the_gpu_memory_is_refused_before_candle() {
 }
 
 #[test]
+fn trailing_whitespace_counts_the_run_at_the_end() {
+    assert_eq!(trailing_whitespace("{\"a\": 1,\n    "), 5);
+    assert_eq!(trailing_whitespace("{\"a\": 1"), 0);
+    assert_eq!(trailing_whitespace(""), 0);
+}
+
+#[test]
 fn rank_desc_orders_by_logit() {
     let logits = [0.1, 0.9, 0.3, 0.7, 0.2];
     assert_eq!(rank_desc(&logits), vec![1, 3, 2, 4, 0]);
@@ -377,22 +384,31 @@ fn measure_reasoning_on_a_real_pass() {
     let budget = ReasoningBudget::parse(&limit).expect("a token count or unlimited");
 
     let manuscript = fs::read_to_string(&path).expect("read the manuscript");
-    let req = match pass.as_str() {
+    let mut req = match pass.as_str() {
         "plot" => plot::build_request(manuscript, "auto"),
         _ => continuity::build_request(manuscript, "auto"),
     };
+    if let Some(cap) = env::var("QUILL_BENCH_MAX_TOKENS")
+        .ok()
+        .and_then(|n| n.parse().ok())
+    {
+        req.max_tokens = cap;
+    }
     let backend = LocalBackend::load(&gguf, &tok).expect("load model");
     backend.set_reasoning_budget(budget);
 
     let started = Instant::now();
     let resp = backend.complete(&req).expect("completion");
     let secs = started.elapsed().as_secs_f64();
-    let parsed: serde_json::Value = serde_json::from_str(&resp.text).expect("valid JSON");
     println!(
         "BENCH pass={pass} limit={limit} prompt={} thought={} answer={} secs={secs:.1}",
         resp.usage.input_tokens,
         resp.usage.reasoning_tokens,
         resp.usage.output_tokens - resp.usage.reasoning_tokens,
     );
+    if let Ok(out) = env::var("QUILL_BENCH_OUT") {
+        fs::write(out, &resp.text).expect("write the answer");
+    }
+    let parsed: serde_json::Value = serde_json::from_str(&resp.text).expect("valid JSON");
     println!("FINDINGS {}", parsed["findings"]);
 }

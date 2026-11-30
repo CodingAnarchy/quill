@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Local AI passes on a Mac are several times faster over chapter-sized text and
+  hold several times more of it. On a 24 GB M5, Qwen3 8B now writes 13 to 15
+  tokens a second over three to six chapters (it slowed to 3 or 4 before) and
+  holds about 30,000 tokens, and 14B can run a three-chapter pass that used to
+  run out of memory. Quill builds with a fix to the candle library's Qwen3 on
+  Metal until a candle release includes it (#1358).
+
 ### Added
 
 - On a local model, the passes that connect things across chapters now reason
@@ -27,6 +36,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A local AI pass no longer stops partway through its JSON when the model
   reaches for an escape character inside a field name or a fixed value, or
   tries to end its turn early; it finishes the answer instead.
+- A local AI pass no longer fills its answer with blank space or breaks a
+  string across lines, which left the result unreadable on longer passes.
 - "Configure by description" can now turn AI commit messages on or off. It
   offered the setting but then rejected it as unknown.
 

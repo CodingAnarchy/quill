@@ -184,12 +184,16 @@ local_reasoning_tokens = 1024        # the default; 0 turns reasoning off
 ```
 
 Thinking costs time, and on a laptop the cost depends on how much text the pass
-reads. Measured on a 24 GB M5 with Qwen3 8B:
+reads and which model runs it. Measured on a 24 GB M5:
 
-| Pass reads | Model speed | 1,024 tokens of thinking adds |
-|---|---|---|
-| A few paragraphs | about 18 tokens a second | up to about a minute |
-| About three chapters (4,500 tokens) | about 4 tokens a second, slowing as it writes | up to about 4 minutes |
+| Model | Pass reads | Model speed | 1,024 tokens of thinking adds |
+|---|---|---|---|
+| Qwen3 8B | a few paragraphs | about 18 tokens a second | up to about a minute |
+| Qwen3 8B | three to six chapters (4,500 to 10,000 tokens) | 13 to 15 tokens a second | up to about 75 seconds |
+| Qwen3 14B | three chapters | about 10 tokens a second | up to about 100 seconds |
+
+Reading the chapters first takes its own time: about 23 seconds for three
+chapters on 8B, 41 on 14B, and a minute for six chapters on 8B.
 
 The model often stops well short of its limit: on a short continuity check, 8B
 thought for about 280 tokens and 14B for about 190. Each extra 1,024 tokens of
@@ -198,10 +202,12 @@ limit adds roughly the same again, so `"unlimited"` can add many minutes.
 The limit is also capped by what fits. Thinking never takes room the manuscript
 or the answer needs, in the model's window or in GPU memory, so a pass that's
 near either limit thinks less, or not at all, rather than failing. On a Mac,
-GPU memory is the tighter of the two today: on a 24 GB M5, Qwen3 8B holds about
-8,200 tokens of prompt, thinking, and answer together, and 14B about 4,100. A
+GPU memory can be the tighter of the two: on a 24 GB M5, Qwen3 8B holds about
+30,000 tokens of prompt, thinking, and answer together, and 14B about 15,000. A
 prompt bigger than that is refused before it starts, with a message, rather than
-failing partway. The smallest models reason poorly, so for these passes 8B is
+failing partway. (Those figures depend on a fix to the candle library's Qwen3 on
+Metal that Quill builds with, #1358; without it a Mac held about a quarter as
+much and ran about a third as fast.) The smallest models reason poorly, so for these passes 8B is
 the one to use. The Claude backend is unchanged.
 
 **Oversized full-book scans when offline (#849):** normal routing sends a pass
