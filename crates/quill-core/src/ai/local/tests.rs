@@ -2,11 +2,13 @@
 //! tests that load a real Qwen3 model.
 
 use std::env;
+use std::fs;
 use std::time::Instant;
 
 use serde_json::json;
 
 use super::*;
+use crate::ai::{continuity, plot};
 
 #[test]
 fn preflight_refuses_an_oversized_prompt_before_candle() {
@@ -22,6 +24,17 @@ fn preflight_refuses_an_oversized_prompt_before_candle() {
     assert!(msg.contains(&over.to_string()), "states the size: {msg}");
     assert!(msg.contains("40960"), "states the window: {msg}");
     assert!(msg.contains("offline"), "names the remedy: {msg}");
+}
+
+#[test]
+fn a_prompt_past_the_gpu_memory_is_refused_before_candle() {
+    assert!(preflight_memory(8_000, 8_200).is_ok());
+    let err = preflight_memory(9_000, 8_200).expect_err("refused");
+    assert!(matches!(err, AiError::NotConfigured(_)));
+    let msg = err.to_string();
+    assert!(msg.contains("9000") && msg.contains("8200"), "{msg}");
+    assert!(msg.contains("GPU memory"), "says why: {msg}");
+    assert!(msg.contains("smaller local model"), "names a remedy: {msg}");
 }
 
 #[test]
@@ -100,22 +113,29 @@ fn a_reasoning_request_opens_the_thinking_block() {
 
 #[test]
 fn thinking_gets_the_full_budget_when_the_window_has_room() {
-    assert_eq!(
-        think_budget(2_000, 8_192, 4, 40_960),
-        Some(THINK_BUDGET_TOKENS)
-    );
+    assert_eq!(think_budget(1_024, 2_000, 8_192, 4, 40_960), Some(1_024));
 }
 
 #[test]
 fn thinking_shrinks_to_the_room_the_manuscript_leaves() {
     // 40_960 - 32_000 - 8_192 - 4 = 764 tokens of room.
-    assert_eq!(think_budget(32_000, 8_192, 4, 40_960), Some(764));
+    assert_eq!(think_budget(1_024, 32_000, 8_192, 4, 40_960), Some(764));
 }
 
 #[test]
-fn a_nearly_full_window_answers_without_thinking() {
-    assert_eq!(think_budget(32_700, 8_192, 4, 40_960), None);
-    assert_eq!(think_budget(40_000, 8_192, 4, 40_960), None);
+fn unlimited_thinking_runs_to_the_edge_of_the_window() {
+    let unlimited = ReasoningBudget::Unlimited.max_tokens();
+    assert_eq!(
+        think_budget(unlimited, 2_000, 8_192, 4, 40_960),
+        Some(30_764)
+    );
+}
+
+#[test]
+fn a_nearly_full_window_or_a_zero_budget_answers_without_thinking() {
+    assert_eq!(think_budget(1_024, 32_700, 8_192, 4, 40_960), None);
+    assert_eq!(think_budget(1_024, 40_000, 8_192, 4, 40_960), None);
+    assert_eq!(think_budget(0, 2_000, 8_192, 4, 40_960), None);
 }
 
 #[test]
@@ -337,4 +357,42 @@ fn a_reasoning_pass_returns_schema_valid_json_without_its_thinking() {
         resp.text
     );
     assert!(!backend.is_thinking(), "the flag clears when the pass ends");
+}
+
+/// Measure a real reasoning pass (#1355): run continuity or plot over a
+/// manuscript file at a given reasoning limit, and print how long the model
+/// thought, how long it took, and what it found. A measuring tool, not a check;
+/// run with:
+/// `QUILL_LOCAL_GGUF=… QUILL_LOCAL_TOKENIZER=… QUILL_BENCH_MANUSCRIPT=ms.md \
+///  QUILL_BENCH_PASS=continuity QUILL_REASONING=unlimited \
+///  cargo test --release -p quill-core --features local --lib measure_reasoning -- --ignored --nocapture`
+#[test]
+#[ignore = "measurement: needs a downloaded model and a manuscript file"]
+fn measure_reasoning_on_a_real_pass() {
+    let gguf = env::var("QUILL_LOCAL_GGUF").expect("QUILL_LOCAL_GGUF");
+    let tok = env::var("QUILL_LOCAL_TOKENIZER").expect("QUILL_LOCAL_TOKENIZER");
+    let path = env::var("QUILL_BENCH_MANUSCRIPT").expect("QUILL_BENCH_MANUSCRIPT");
+    let pass = env::var("QUILL_BENCH_PASS").unwrap_or_else(|_| "continuity".into());
+    let limit = env::var("QUILL_REASONING").unwrap_or_else(|_| "1024".into());
+    let budget = ReasoningBudget::parse(&limit).expect("a token count or unlimited");
+
+    let manuscript = fs::read_to_string(&path).expect("read the manuscript");
+    let req = match pass.as_str() {
+        "plot" => plot::build_request(manuscript, "auto"),
+        _ => continuity::build_request(manuscript, "auto"),
+    };
+    let backend = LocalBackend::load(&gguf, &tok).expect("load model");
+    backend.set_reasoning_budget(budget);
+
+    let started = Instant::now();
+    let resp = backend.complete(&req).expect("completion");
+    let secs = started.elapsed().as_secs_f64();
+    let parsed: serde_json::Value = serde_json::from_str(&resp.text).expect("valid JSON");
+    println!(
+        "BENCH pass={pass} limit={limit} prompt={} thought={} answer={} secs={secs:.1}",
+        resp.usage.input_tokens,
+        resp.usage.reasoning_tokens,
+        resp.usage.output_tokens - resp.usage.reasoning_tokens,
+    );
+    println!("FINDINGS {}", parsed["findings"]);
 }

@@ -8,7 +8,7 @@
 
 use super::App;
 use crate::ai::config_gen::{self, GeneratedConfig};
-use crate::ai::Outcome;
+use crate::ai::{self, Outcome};
 use crate::config;
 use crate::mode::{Pending, SettingBool, SettingPlacement};
 use crate::theme;
@@ -162,6 +162,12 @@ impl App {
         self.theme = theme;
         theme::set_current(theme);
         self.apply_history_config();
+        // The `[ai]` knobs the Settings menu and the describe-config path can set.
+        // Only these: the rest of `[ai]` (the backend switch above all) can be
+        // changed for the session alone, and a reload mustn't undo that.
+        let ai = config::AiConfig::load();
+        self.ai.commit_messages = ai.commit_messages;
+        self.ai.local_reasoning_tokens = ai.local_reasoning_tokens;
         // The resting editor mode follows whether Vim mode is now on; the confirm
         // prompt's caller closes to it after this returns.
     }
@@ -218,6 +224,12 @@ pub fn settings_vocab() -> Vec<(String, String)> {
             .to_string(),
     ));
     v.push((
+        "ai.local_reasoning_tokens".to_string(),
+        "How long the local AI model may reason before the heavy passes (continuity, plot, \
+         foreshadowing, questions) answer: a number of tokens, 0 for off, or unlimited"
+            .to_string(),
+    ));
+    v.push((
         "dictionary.add".to_string(),
         "Add a word — an invented name, place, or coined term — to the project's custom spell-check \
          dictionary so it stops being flagged (one word; repeat the key for several)"
@@ -240,9 +252,14 @@ pub fn validate_change(key: &str, value: &str) -> Result<String, String> {
         _ if SettingBool::from_key(key).is_some() => {
             parse_bool(value).map_or_else(|| bad("expected true/false"), |b| Ok(b.to_string()))
         }
-        "history.automatic" => {
+        "history.automatic" | "ai.commit_messages" => {
             parse_bool(value).map_or_else(|| bad("expected true/false"), |b| Ok(b.to_string()))
         }
+        "ai.local_reasoning_tokens" => match ai::ReasoningBudget::parse(value) {
+            Some(ai::ReasoningBudget::Unlimited) => Ok(quote("unlimited")),
+            Some(ai::ReasoningBudget::Tokens(n)) => Ok(n.to_string()),
+            None => bad("expected a number of tokens, 0 for off, or unlimited"),
+        },
         "editor.column_width" => match value.trim().parse::<u16>() {
             Ok(w) if (32..=160).contains(&w) => Ok(w.to_string()),
             _ => bad("expected a width 32–160"),

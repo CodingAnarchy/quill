@@ -19,7 +19,7 @@
 //! #1355) thinks first instead. The prompt drops `/no_think` and opens the
 //! assistant turn inside `<think>`; the model reasons, unconstrained and sampled,
 //! until it writes `</think>` or spends its budget (at most
-//! [`THINK_BUDGET_TOKENS`], less when the manuscript fills the window). The
+//! `[ai] local_reasoning_tokens`, less when the manuscript fills the window). The
 //! backend then closes the block itself and decodes the answer exactly as above,
 //! constrained when there's a schema. Only the answer's tokens are returned, so
 //! the thinking never reaches the author.
@@ -30,11 +30,16 @@
 //! parseable — the same guarantee the Claude backend gets from the API. Without a
 //! schema (e.g. Q&A) it decodes greedily.
 //!
+//! The prompt goes through the model in [`PREFILL_CHUNK`]-token pieces, and a
+//! prompt bigger than the GPU memory can hold is refused up front
+//! ([`memory::context_ceiling`]): on Metal, candle's Qwen3 path needs memory in
+//! proportion to the whole context at every step.
+//!
 //! The whole module is `local`-gated and every item is reachable in that build
 //! (the backend's own paths plus the `#[ignore]`d integration tests), so it needs
 //! no `dead_code` allowance (#406).
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
 
 use candle_core::quantized::gguf_file;
@@ -43,10 +48,14 @@ use candle_transformers::generation::{LogitsProcessor, Sampling};
 use candle_transformers::models::quantized_qwen3::ModelWeights as Qwen3;
 use tokenizers::Tokenizer;
 
+use self::memory::Shape;
+
+mod memory;
+
 use crate::ai::constrain::Constraint;
 use crate::ai::model_select::{self, Accel, Hardware, STANDARD_CONTEXT_TOKENS};
 use crate::ai::tool_loop::{self, Converse, Turn};
-use crate::ai::{AiError, Backend, Request, Response, Usage};
+use crate::ai::{AiError, Backend, ReasoningBudget, Request, Response, Usage};
 
 /// The empty reasoning block Qwen3's chat template writes for a turn with
 /// thinking off, prefilled into every prompt so the model answers directly.
@@ -60,11 +69,9 @@ const OPEN_THINK: &str = "<think>\n";
 /// ended its reasoning or ran out of budget.
 const CLOSE_THINK: &str = "\n</think>\n\n";
 
-/// The most a reasoning request may think, in tokens (#1355). Enough for the
-/// model to work through a pass: on an M5 the 8B model thinks at about 18
-/// tokens a second and the 14B at about 11, so a pass that spends the whole
-/// budget waits about a minute or a minute and a half longer.
-const THINK_BUDGET_TOKENS: u32 = 1024;
+/// How many prompt tokens go through the model in one forward pass; see
+/// [`LocalBackend::prefill`].
+const PREFILL_CHUNK: usize = 128;
 
 /// Below this much room left in the window, a reasoning request answers straight
 /// away: a sliver of thinking cut off mid-thought helps nothing.
@@ -93,6 +100,13 @@ pub struct LocalBackend {
     device: Device,
     /// Set while a reasoning request is thinking (#1355), for the status bar.
     thinking: AtomicBool,
+    /// The most a reasoning request may think, from `[ai]
+    /// local_reasoning_tokens` ([`ReasoningBudget::max_tokens`]: 0 is off,
+    /// `u32::MAX` unlimited).
+    reasoning_budget: AtomicU32,
+    /// How many tokens of context this model can hold in GPU memory
+    /// ([`memory::context_ceiling`]): the window on the CPU, less on Metal.
+    context_ceiling: u32,
 }
 
 impl LocalBackend {
@@ -137,6 +151,13 @@ impl LocalBackend {
         )
     }
 
+    /// How many tokens of context this model can hold in GPU memory (#1355):
+    /// the model's window on the CPU, often far less on Metal (see
+    /// [`memory`]).
+    pub const fn context_ceiling(&self) -> u32 {
+        self.context_ceiling
+    }
+
     /// Load a quantized Qwen from a `GGUF` file plus its `tokenizer.json`. Uses
     /// Metal when candle was built with it (macOS), else CPU.
     pub fn load(gguf_path: &str, tokenizer_path: &str) -> Result<Self, AiError> {
@@ -147,6 +168,11 @@ impl LocalBackend {
             std::fs::File::open(gguf_path).map_err(|e| internal(format!("open gguf: {e}")))?;
         let content =
             gguf_file::Content::read(&mut file).map_err(|e| internal(format!("read gguf: {e}")))?;
+        let shape = Shape::from_gguf(&content);
+        let weights = file.metadata().map_or(0, |m| m.len());
+        let gpu_bytes = metal_working_set_gb(&device).map(|gb| (gb * BYTES_PER_GB as f64) as u64);
+        let context_ceiling =
+            memory::context_ceiling(shape, weights, gpu_bytes, STANDARD_CONTEXT_TOKENS);
         let model = Qwen3::from_gguf(content, &mut file, &device)
             .map_err(|e| internal(format!("load gguf: {e}")))?;
         Ok(Self {
@@ -154,6 +180,8 @@ impl LocalBackend {
             tokenizer,
             device,
             thinking: AtomicBool::new(false),
+            reasoning_budget: AtomicU32::new(ReasoningBudget::DEFAULT.max_tokens()),
+            context_ceiling,
         })
     }
 
@@ -210,10 +238,11 @@ impl LocalBackend {
                 let ids = self.encode(&Self::reasoning_prompt(req), true)?;
                 let close = self.encode(CLOSE_THINK, false)?;
                 let budget = think_budget(
+                    self.reasoning_budget.load(Ordering::Relaxed),
                     ids.len(),
                     req.max_tokens,
                     close.len(),
-                    STANDARD_CONTEXT_TOKENS,
+                    self.context_ceiling,
                 );
                 if let Some(budget) = budget {
                     return Ok((
@@ -240,15 +269,16 @@ struct Think {
     budget: u32,
 }
 
-/// The thinking budget for a reasoning request (#1355), or `None` when the
-/// window leaves less than [`MIN_THINK_TOKENS`] after the prompt, the answer, and
-/// the closing tokens. The manuscript and the answer come first: a pass that
-/// nearly fills the window reasons less, or answers straight away, rather than
-/// failing or rerouting.
-fn think_budget(prompt: usize, answer: u32, close: usize, window: u32) -> Option<u32> {
+/// The thinking budget for a reasoning request (#1355): the configured `limit`
+/// (0 for off, `u32::MAX` for unlimited) cut to the room the window leaves after
+/// the prompt, the answer, and the closing tokens. `None` when that's under
+/// [`MIN_THINK_TOKENS`], or reasoning is off. The manuscript and the answer
+/// come first: a pass that nearly fills the window reasons less, or answers
+/// straight away, rather than failing or rerouting.
+fn think_budget(limit: u32, prompt: usize, answer: u32, close: usize, window: u32) -> Option<u32> {
     let used = prompt as u64 + u64::from(answer) + close as u64;
     let room = u64::from(window).saturating_sub(used);
-    let budget = room.min(u64::from(THINK_BUDGET_TOKENS)) as u32;
+    let budget = room.min(u64::from(limit)) as u32;
     (budget >= MIN_THINK_TOKENS).then_some(budget)
 }
 
@@ -301,6 +331,9 @@ impl Backend for LocalBackend {
         // the router refuses / folds a too-big pass upstream, but this backstops any
         // path that slips through, with an actionable message rather than a fault.
         preflight_window(prompt_ids.len(), STANDARD_CONTEXT_TOKENS)?;
+        // The same guard for GPU memory (#1355): on Metal a prompt past what the
+        // model can hold fails with an opaque out-of-memory error partway in.
+        preflight_memory(prompt_ids.len(), self.context_ceiling)?;
 
         // A prior inference that panicked mid-decode poisons this lock; recover the
         // guard rather than wedging local AI for the rest of the session — the KV
@@ -320,7 +353,7 @@ impl Backend for LocalBackend {
         model.clear_kv_cache();
 
         // Prompt pass → logits for the first generated token.
-        let mut logits = self.step(&mut model, &prompt_ids, 0)?;
+        let mut logits = self.prefill(&mut model, &prompt_ids)?;
         let mut pos = prompt_ids.len();
 
         // A reasoning request thinks first, unconstrained and never returned.
@@ -373,7 +406,9 @@ impl Backend for LocalBackend {
         Ok(Response {
             text,
             usage: Usage {
+                input_tokens: prompt_ids.len() as u32,
                 output_tokens: thought + generated.len() as u32,
+                reasoning_tokens: thought,
                 ..Usage::default()
             },
         })
@@ -385,6 +420,11 @@ impl Backend for LocalBackend {
 
     fn is_thinking(&self) -> bool {
         self.thinking.load(Ordering::Relaxed)
+    }
+
+    fn set_reasoning_budget(&self, budget: ReasoningBudget) {
+        self.reasoning_budget
+            .store(budget.max_tokens(), Ordering::Relaxed);
     }
 }
 
@@ -464,6 +504,20 @@ impl LocalBackend {
             thought += 1;
         }
         Ok(thought)
+    }
+
+    /// Feed the prompt in chunks of [`PREFILL_CHUNK`] tokens and return the
+    /// logits after the last one. One forward pass over a whole chapter-sized
+    /// prompt builds an attention-score buffer of heads × n × n floats (about
+    /// 13 GB for 10,000 tokens on the 8B model), which Metal refuses to
+    /// allocate; in chunks it stays under a gigabyte, and the KV cache carries
+    /// each chunk into the next.
+    fn prefill(&self, model: &mut Qwen3, prompt: &[u32]) -> Result<Vec<f32>, AiError> {
+        let mut logits = Vec::new();
+        for (i, chunk) in prompt.chunks(PREFILL_CHUNK).enumerate() {
+            logits = self.step(model, chunk, i * PREFILL_CHUNK)?;
+        }
+        Ok(logits)
     }
 
     /// One forward pass; returns the last position's logits as `f32`.
@@ -624,6 +678,22 @@ fn preflight_window(prompt_tokens: usize, window: u32) -> Result<(), AiError> {
             "this pass is {prompt_tokens} tokens, but the on-device model's window holds \
              {window} — it can't run on-device at this size. Turn off `[ai] offline` to use \
              Claude, or narrow the pass's scope."
+        )));
+    }
+    Ok(())
+}
+
+/// Refuse a prompt that won't fit in the GPU memory this model has (#1355):
+/// past [`memory::context_ceiling`], candle on Metal fails mid-pass with an
+/// out-of-memory error. Like [`preflight_window`], it names the size, the limit,
+/// and the remedy.
+fn preflight_memory(prompt_tokens: usize, ceiling: u32) -> Result<(), AiError> {
+    if prompt_tokens as u64 > u64::from(ceiling) {
+        return Err(AiError::NotConfigured(format!(
+            "this pass is {prompt_tokens} tokens, but on this computer the on-device model \
+             has GPU memory for about {ceiling} — it can't run on-device at this size. Use a \
+             smaller local model, turn off `[ai] offline` to use Claude, or narrow the pass's \
+             scope."
         )));
     }
     Ok(())

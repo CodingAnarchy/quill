@@ -7,6 +7,7 @@
 
 use super::{Action, AiAction, ExportFormat, ExportScope, GitAction, SettingBool};
 
+use crate::ai;
 use crate::analysis::FlagCategory;
 
 /// A command reachable from a palette — the AI menu (Ctrl-A), the version-control
@@ -123,6 +124,9 @@ pub enum Command {
     SetAutoHistory(bool),
     /// Turn local-AI commit message drafts on or off, `[ai] commit_messages`.
     SetAiCommitMessages(bool),
+    /// Set how long a local model reasons before the heavy passes answer,
+    /// `[ai] local_reasoning_tokens` (#1355).
+    SetLocalReasoning(ai::ReasoningBudget),
     /// Open the text prompt for a free-text / numeric Settings knob (#592) — the
     /// column width, the autosave interval, or the analysis stopwords.
     EditSettingText(SettingTextKnob),
@@ -147,6 +151,9 @@ pub enum SettingPicker {
     AutoHistory,
     /// On/off for local-AI commit message drafts, `[ai] commit_messages`.
     AiCommitMessages,
+    /// The local reasoning limit, `[ai] local_reasoning_tokens` (#1355): off, a
+    /// few token counts, unlimited, or a custom count.
+    LocalReasoning,
 }
 
 /// A numeric / free-text Settings knob the plain menu edits through a prompt (#592):
@@ -172,6 +179,9 @@ pub enum SettingTextKnob {
     /// spliced into `[editor.keys]`; a blank entry clears the remap back to the
     /// action's default key.
     KeyRemap(&'static str),
+    /// A custom local reasoning limit in tokens, `[ai] local_reasoning_tokens`
+    /// (#1355); also takes `unlimited`.
+    LocalReasoning,
 }
 
 impl SettingTextKnob {
@@ -183,6 +193,7 @@ impl SettingTextKnob {
             Self::Stopwords => "analysis stopwords",
             Self::ThemeColor(field) => field,
             Self::KeyRemap(action) => action,
+            Self::LocalReasoning => "local AI reasoning",
         }
     }
 }

@@ -599,6 +599,7 @@ impl App {
                     Some(Command::SetSettingTheme(i)) => self.set_setting_theme(i),
                     Some(Command::SetAutoHistory(on)) => self.set_auto_history(on),
                     Some(Command::SetAiCommitMessages(on)) => self.set_ai_commit_messages(on),
+                    Some(Command::SetLocalReasoning(budget)) => self.set_local_reasoning(budget),
                     Some(Command::EditSettingText(k)) => self.prompt_setting_text(k),
                     None => {}
                 }

@@ -307,6 +307,7 @@ fn parse_response(value: &Value) -> Result<Response, AiError> {
                 .get("cache_read_input_tokens")
                 .and_then(Value::as_u64)
                 .unwrap_or(0) as u32,
+            reasoning_tokens: 0,
         })
         .unwrap_or_default();
 

@@ -2,7 +2,7 @@
 //! `config/` alongside the other sections (#809) so `config` is the single place
 //! that describes the whole config file's shape. These are the plain,
 //! serde-`Deserialize` fields plus the config-value enums they need
-//! ([`BackendKind`], [`Policy`], [`ImageBackendKind`]).
+//! ([`BackendKind`], [`Policy`], [`ImageBackendKind`], [`ReasoningBudget`]).
 //!
 //! Only the *data* lives here. The AI/image *behavior* — API-key resolution
 //! (env → OS keychain → plaintext, #530), the `keychain_cache` memo, `check_ready`,
@@ -13,6 +13,7 @@
 //! migrates into this leaf module.
 
 use std::cell::OnceCell;
+use std::fmt;
 
 use serde::Deserialize;
 
@@ -106,6 +107,82 @@ pub enum ImageBackendKind {
     Local,
 }
 
+/// How long a local model may reason before it answers (#1355), from
+/// `[ai] local_reasoning_tokens`: a number of tokens (`0` turns reasoning off),
+/// or `"unlimited"` to think until the model ends its reasoning or the context
+/// window fills. Either way the manuscript and the answer keep their room, so a
+/// large budget shrinks to what the window leaves rather than failing a pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReasoningBudget {
+    /// Think for at most this many tokens.
+    Tokens(u32),
+    /// Think until the model stops or the window fills.
+    Unlimited,
+}
+
+impl ReasoningBudget {
+    /// The default: long enough for the heavy passes to finish their reasoning on
+    /// a typical laptop, short enough that the wait stays within a few minutes
+    /// (see `docs/ai-features.md`).
+    pub const DEFAULT: Self = Self::Tokens(DEFAULT_REASONING_TOKENS);
+
+    /// The most tokens it allows, with `u32::MAX` standing for unlimited.
+    pub const fn max_tokens(self) -> u32 {
+        match self {
+            Self::Tokens(n) => n,
+            Self::Unlimited => u32::MAX,
+        }
+    }
+
+    /// Parse a config or settings value: a whole number of tokens, or
+    /// `unlimited` (any case).
+    pub fn parse(text: &str) -> Option<Self> {
+        let text = text.trim();
+        if text.eq_ignore_ascii_case("unlimited") {
+            return Some(Self::Unlimited);
+        }
+        text.parse().ok().map(Self::Tokens)
+    }
+}
+
+impl Default for ReasoningBudget {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+impl fmt::Display for ReasoningBudget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Tokens(0) => write!(f, "off"),
+            Self::Tokens(n) => write!(f, "{n} tokens"),
+            Self::Unlimited => write!(f, "unlimited"),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ReasoningBudget {
+    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Tokens(u32),
+            Word(String),
+        }
+        match Raw::deserialize(de)? {
+            Raw::Tokens(n) => Ok(Self::Tokens(n)),
+            Raw::Word(w) => Self::parse(&w).ok_or_else(|| {
+                serde::de::Error::custom(format!(
+                    "local_reasoning_tokens must be a number of tokens or \"unlimited\", not {w:?}"
+                ))
+            }),
+        }
+    }
+}
+
+/// The default reasoning budget in tokens; see [`ReasoningBudget::DEFAULT`].
+pub const DEFAULT_REASONING_TOKENS: u32 = 1024;
+
 /// AI configuration for the `[ai]` section, loaded from the user's home config —
 /// never the project dir, so an unpublished draft and the key stay separate. Off
 /// by default.
@@ -195,6 +272,9 @@ pub struct AiConfig {
     /// default. Always runs on-device, whatever `backend` says, so the diff of an
     /// unpublished book never leaves the machine for a log line.
     pub commit_messages: bool,
+    /// How long a local model may reason before the heavy passes answer
+    /// (#1355): a token count, `0` for off, or `"unlimited"`.
+    pub local_reasoning_tokens: ReasoningBudget,
     /// Memoized OS-keychain read for the Claude key, so the store is consulted at
     /// most once per session rather than on every palette-gating check (and, on a
     /// changed dev binary, prompts at most once). Not config — skipped on load and
@@ -224,6 +304,7 @@ impl Default for AiConfig {
             verify_on_idle: false,
             retrieval_max_turns: default_retrieval_max_turns(),
             commit_messages: false,
+            local_reasoning_tokens: ReasoningBudget::DEFAULT,
             keychain_cache: OnceCell::new(),
         }
     }
@@ -294,5 +375,53 @@ impl ImageConfig {
     /// → plaintext (#530) — so this just parses the file.
     pub fn load() -> Self {
         load_section("image")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn budget(toml_text: &str) -> Result<ReasoningBudget, toml::de::Error> {
+        #[derive(Deserialize)]
+        struct Section {
+            ai: AiConfig,
+        }
+        toml::from_str::<Section>(toml_text).map(|s| s.ai.local_reasoning_tokens)
+    }
+
+    #[test]
+    fn the_reasoning_limit_defaults_when_unset() {
+        assert_eq!(budget("[ai]\n").ok(), Some(ReasoningBudget::DEFAULT));
+    }
+
+    #[test]
+    fn the_reasoning_limit_reads_a_count_zero_or_unlimited() {
+        assert_eq!(
+            budget("[ai]\nlocal_reasoning_tokens = 3000\n").ok(),
+            Some(ReasoningBudget::Tokens(3000))
+        );
+        assert_eq!(
+            budget("[ai]\nlocal_reasoning_tokens = 0\n").ok(),
+            Some(ReasoningBudget::Tokens(0))
+        );
+        assert_eq!(
+            budget("[ai]\nlocal_reasoning_tokens = \"unlimited\"\n").ok(),
+            Some(ReasoningBudget::Unlimited)
+        );
+    }
+
+    #[test]
+    fn a_bad_reasoning_limit_names_the_setting() {
+        let err = budget("[ai]\nlocal_reasoning_tokens = \"lots\"\n").expect_err("refused");
+        assert!(err.to_string().contains("local_reasoning_tokens"), "{err}");
+    }
+
+    #[test]
+    fn reasoning_limits_read_as_the_menu_shows_them() {
+        assert_eq!(ReasoningBudget::Tokens(0).to_string(), "off");
+        assert_eq!(ReasoningBudget::Tokens(2048).to_string(), "2048 tokens");
+        assert_eq!(ReasoningBudget::Unlimited.to_string(), "unlimited");
+        assert_eq!(ReasoningBudget::Unlimited.max_tokens(), u32::MAX);
     }
 }

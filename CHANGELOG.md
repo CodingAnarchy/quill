@@ -15,12 +15,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   thinking` while the model works it through. You only ever see the result,
   never the reasoning. Quick requests (commit messages, the thesaurus, name
   lookups, the assistant's choice of tool) still answer straight away (#1355).
+  Settings > Local AI reasoning sets how long they may think: off, a number of
+  tokens (1,024 by default), or unlimited (`[ai] local_reasoning_tokens`).
 
 ### Fixed
 
+- A local AI pass over a chapter or more no longer runs out of GPU memory on a
+  Mac as it reads the text. Quill now feeds the text to the model in small
+  pieces. A pass too big for the memory the model has is refused up front,
+  saying how big it is and what fits, instead of failing partway.
 - A local AI pass no longer stops partway through its JSON when the model
   reaches for an escape character inside a field name or a fixed value, or
   tries to end its turn early; it finishes the answer instead.
+- "Configure by description" can now turn AI commit messages on or off. It
+  offered the setting but then rejected it as unknown.
 
 ## [1.5.0] - 2026-11-30
 

@@ -21,12 +21,15 @@ pub(in crate::app) enum BackendSpec {
     /// Claude API key to fall back to (#725) when the local model can't be obtained
     /// (download/init fails) — `None` when Claude isn't ready, so the local error
     /// surfaces as-is (still actionable). `notice` is the shared slot the fallback
-    /// writes so the switch to Claude is never silent.
+    /// writes so the switch to Claude is never silent. `reasoning` is the
+    /// author's `[ai] local_reasoning_tokens` (#1355), applied to the model as
+    /// it's handed out.
     Local {
         slot: Arc<Mutex<HashMap<String, Arc<dyn Backend>>>>,
         model: Option<&'static ai::model_select::Model>,
         fallback: Option<String>,
         notice: Arc<Mutex<Option<String>>>,
+        reasoning: ai::ReasoningBudget,
     },
 }
 
@@ -37,12 +40,14 @@ impl BackendSpec {
     pub(in crate::app) fn local(
         slot: Arc<Mutex<HashMap<String, Arc<dyn Backend>>>>,
         model: Option<&'static ai::model_select::Model>,
+        reasoning: ai::ReasoningBudget,
     ) -> Self {
         Self::Local {
             slot,
             model,
             fallback: None,
             notice: Arc::new(Mutex::new(None)),
+            reasoning,
         }
     }
 
@@ -58,8 +63,12 @@ impl BackendSpec {
                 model,
                 fallback,
                 notice,
+                reasoning,
             } => match build_local(&slot, model) {
-                Ok(backend) => Ok(backend),
+                Ok(backend) => {
+                    backend.set_reasoning_budget(reasoning);
+                    Ok(backend)
+                }
                 // No fallback (Claude not ready): surface the actionable local error
                 // (which names the model and how to fix it, #725).
                 Err(local_err) => fallback.map_or(Err(local_err), |key| {
@@ -307,7 +316,11 @@ impl App {
                     .ok_or_else(|| ai::AiError::NotConfigured("no API key".into()))?;
                 BackendSpec::Claude(key)
             }
-            ai::BackendKind::Local => BackendSpec::local(self.local_backend.clone(), model),
+            ai::BackendKind::Local => BackendSpec::local(
+                self.local_backend.clone(),
+                model,
+                self.ai.local_reasoning_tokens,
+            ),
         })
     }
 
@@ -527,6 +540,7 @@ mod fallback_build_tests {
             model: None,
             fallback: Some("sk-test".into()),
             notice: notice.clone(),
+            reasoning: ai::ReasoningBudget::DEFAULT,
         };
         // The local build can't produce a model → it builds Claude instead, and
         // records why so the switch is never silent.
@@ -550,6 +564,7 @@ mod fallback_build_tests {
             model: None,
             fallback: None, // Claude not ready → no fallback
             notice: notice.clone(),
+            reasoning: ai::ReasoningBudget::DEFAULT,
         };
         // With no fallback the local error surfaces (still actionable), and no
         // spurious fallback notice is left behind.
