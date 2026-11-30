@@ -140,6 +140,7 @@ pub fn build_request(manuscript: String, model: &str) -> Request {
         model,
         schema(),
     )
+    .with_reasoning()
 }
 
 const REVISE_SYSTEM: &str = "You are a developmental editor maintaining an \
@@ -171,6 +172,7 @@ pub fn build_incremental_request(
         changed_chapters,
         model,
     )
+    .with_reasoning()
 }
 
 /// Parse a structured plot reply.

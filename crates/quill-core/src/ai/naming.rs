@@ -76,6 +76,7 @@ pub fn build_request(manuscript: String, entities: &[String]) -> Request {
         model: MODEL.to_string(),
         max_tokens: MAX_TOKENS,
         json_schema: Some(schema()),
+        reasoning: false,
     }
 }
 

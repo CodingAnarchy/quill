@@ -191,3 +191,32 @@ fn declining_the_confirm_changes_nothing() {
     assert_eq!(app.focus_width, 72, "column width untouched");
     assert!(!matches!(app.mode, Mode::Prompt(_)), "prompt closed");
 }
+
+#[test]
+fn every_setting_offered_to_the_model_is_one_quill_can_validate() {
+    // A vocabulary key with no `validate_change` arm is offered to the model and
+    // then rejected as unknown whenever it's proposed.
+    for (key, _) in crate::app::configure::settings_vocab() {
+        let err = crate::app::configure::validate_change(&key, "\u{0}").err();
+        assert!(
+            !err.as_deref().unwrap_or("").contains("unknown setting"),
+            "{key} is offered but never validates"
+        );
+    }
+}
+
+#[test]
+fn the_ai_settings_validate() {
+    let ok = |k: &str, v: &str| crate::app::configure::validate_change(k, v);
+    assert_eq!(ok("ai.commit_messages", "on").as_deref(), Ok("true"));
+    assert_eq!(
+        ok("ai.local_reasoning_tokens", "4096").as_deref(),
+        Ok("4096")
+    );
+    assert_eq!(ok("ai.local_reasoning_tokens", "0").as_deref(), Ok("0"));
+    assert_eq!(
+        ok("ai.local_reasoning_tokens", "Unlimited").as_deref(),
+        Ok("\"unlimited\"")
+    );
+    assert!(ok("ai.local_reasoning_tokens", "lots").is_err());
+}

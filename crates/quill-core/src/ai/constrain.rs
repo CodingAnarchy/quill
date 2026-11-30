@@ -160,6 +160,10 @@ fn scan_string<'s>(s: &'s str, allowed: Option<&[&str]>) -> StrOut<'s> {
     let mut i = 1;
     while i < bytes.len() {
         match bytes[i] {
+            // The allowed values hold no escapes, so an escape can never
+            // complete one; checking only the text before a dangling `\`
+            // let a key like `"detai\` through to a dead end (#1355).
+            b'\\' if allowed.is_some() => return StrOut::Invalid,
             b'\\' => {
                 if i + 1 >= bytes.len() {
                     return partial_string(&s[1..i], allowed); // dangling escape
@@ -520,6 +524,21 @@ mod tests {
             status(&o, "{\"name\": \"Mara\", \"role\": \"prot"),
             Prefix::Partial
         );
+    }
+
+    #[test]
+    fn a_key_or_enum_never_takes_an_escape() {
+        let o = json!({
+            "type": "object",
+            "properties": {"detail": {"enum": ["minor", "major"]}},
+            "required": ["detail"]
+        });
+        assert_eq!(status(&o, "{\"detai"), Prefix::Partial);
+        assert_eq!(status(&o, "{\"detai\\"), Prefix::Invalid);
+        assert_eq!(status(&o, "{\"detail\": \"min\\"), Prefix::Invalid);
+        // A free string still takes one.
+        let free = json!({"type": "string"});
+        assert_eq!(status(&free, "\"a\\"), Prefix::Partial);
     }
 
     #[test]

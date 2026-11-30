@@ -307,6 +307,7 @@ fn parse_response(value: &Value) -> Result<Response, AiError> {
                 .get("cache_read_input_tokens")
                 .and_then(Value::as_u64)
                 .unwrap_or(0) as u32,
+            reasoning_tokens: 0,
         })
         .unwrap_or_default();
 
@@ -326,6 +327,7 @@ mod tests {
             model: "claude-opus-4-8".into(),
             max_tokens: 1024,
             json_schema: None,
+            reasoning: false,
         };
         let body = build_body(&req);
         assert_eq!(body["model"], "claude-opus-4-8");
@@ -349,6 +351,7 @@ mod tests {
             model: "claude-opus-4-8".into(),
             max_tokens: 1024,
             json_schema: Some(json!({ "type": "object" })),
+            reasoning: false,
         };
         let body = build_body(&req);
         assert_eq!(body["output_config"]["format"]["type"], "json_schema");
@@ -443,6 +446,7 @@ mod tests {
             model: "claude-opus-4-8".into(),
             max_tokens: 1024,
             json_schema: None,
+            reasoning: false,
         }
     }
 

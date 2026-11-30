@@ -46,6 +46,7 @@ cost_threshold = 0.20          # confirm before a Claude pass estimated above th
 refresh_after_changes = 5      # rebuild a bible fully once this many chapters change (else revise incrementally)
 embed_model = "minilm"         # on-device embedding model for grounded-Ask retrieval (#831); empty ⇒ the default
 commit_messages = false        # draft each commit's message from the diff on the local model, always on-device
+local_reasoning_tokens = 1024   # how long a local model thinks before the heavy passes answer; 0 = off, or "unlimited"
 # The key is NOT kept here — run "Set Claude API key" from the Ctrl-K menu to
 # store it in the OS keychain (see "Where the API key lives" below). A legacy
 # plaintext `api_key = "sk-ant-..."` still works but is the lowest precedence.
@@ -158,6 +159,50 @@ rather than to a local long-context model. Even at 40k, Qwen3's larger KV cache
 (8 KV heads at every size, vs Qwen2.5's 2 at the small tiers, #790) makes long
 context memory-hungry, so the recommendation is sized against a realistic working
 window and the in-editor manager (#379) surfaces each model's peak footprint.
+
+**Reasoning on a local model (#1355):** Qwen3 can think before it answers, and
+the passes that connect things across chapters use it on-device:
+
+- timeline and continuity (and its incremental revise),
+- plot threads (and its incremental revise),
+- foreshadowing,
+- asking a question about the manuscript.
+
+Every other request answers straight away, as before: commit message drafts,
+the thesaurus and name lookups, the assistant's choice of tool, and the other
+analysis passes. The status bar reads `⟳ local · thinking` while the model
+reasons, then `⟳ local` while it writes the answer. The reasoning itself is
+never shown or saved; the pass returns the same findings it always did.
+
+How long a pass may think is up to you: **Settings > Local AI reasoning**, or
+`[ai] local_reasoning_tokens` in the config.
+
+```toml
+[ai]
+local_reasoning_tokens = 1024        # the default; 0 turns reasoning off
+# local_reasoning_tokens = "unlimited"  # think until the model stops
+```
+
+Thinking costs time, and on a laptop the cost depends on how much text the pass
+reads. Measured on a 24 GB M5 with Qwen3 8B:
+
+| Pass reads | Model speed | 1,024 tokens of thinking adds |
+|---|---|---|
+| A few paragraphs | about 18 tokens a second | up to about a minute |
+| About three chapters (4,500 tokens) | about 4 tokens a second, slowing as it writes | up to about 4 minutes |
+
+The model often stops well short of its limit: on a short continuity check, 8B
+thought for about 280 tokens and 14B for about 190. Each extra 1,024 tokens of
+limit adds roughly the same again, so `"unlimited"` can add many minutes.
+
+The limit is also capped by what fits. Thinking never takes room the manuscript
+or the answer needs, in the model's window or in GPU memory, so a pass that's
+near either limit thinks less, or not at all, rather than failing. On a Mac,
+GPU memory is the tighter of the two today: on a 24 GB M5, Qwen3 8B holds about
+8,200 tokens of prompt, thinking, and answer together, and 14B about 4,100. A
+prompt bigger than that is refused before it starts, with a message, rather than
+failing partway. The smallest models reason poorly, so for these passes 8B is
+the one to use. The Claude backend is unchanged.
 
 **Oversized full-book scans when offline (#849):** normal routing sends a pass
 too big for the local window to Claude with a notice, but `offline = true` has no

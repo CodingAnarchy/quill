@@ -47,6 +47,7 @@ mod tests {
             input_tokens: 1200,
             output_tokens: 30,
             cache_read_tokens: 1000,
+            reasoning_tokens: 0,
         };
         let lines = answer_to_lines(&answer, &usage);
         let text: String = lines

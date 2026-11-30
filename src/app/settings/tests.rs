@@ -56,8 +56,9 @@ fn the_menu_lists_every_knob() {
     };
     // Theme, width, smart typography, auto-pair, vim, autosave, typewriter,
     // focus, paragraph indent, annotation margin, daily goal cue, stopwords,
-    // automatic version history, AI commit messages, theme colors, key bindings.
-    assert_eq!(p.items.len(), 16);
+    // automatic version history, AI commit messages, local AI reasoning, theme
+    // colors, key bindings.
+    assert_eq!(p.items.len(), 17);
     assert_eq!(p.title, "Settings");
 }
 
@@ -84,6 +85,74 @@ fn turning_ai_commit_messages_on_persists_and_applies_live() {
     assert!(
         crate::config::AiConfig::load().commit_messages,
         "round-trips through the loader"
+    );
+}
+
+#[test]
+fn the_reasoning_picker_offers_off_the_presets_unlimited_and_a_custom_count() {
+    let (mut app, _dir) = settings_app("settings-reasoning-picker");
+    app.open_setting_picker(SettingPicker::LocalReasoning);
+    let Mode::Palette(p) = &app.mode else {
+        panic!("the picker opens a palette");
+    };
+    let labels: Vec<&str> = p.items.iter().map(|i| i.label.as_str()).collect();
+    assert_eq!(labels.first(), Some(&"Off"));
+    assert!(labels.contains(&"Unlimited"), "{labels:?}");
+    assert_eq!(labels.last(), Some(&"Custom…"));
+    let default = p
+        .items
+        .iter()
+        .find(|i| i.desc.contains("(default)"))
+        .expect("the default is marked");
+    assert!(
+        default.desc.contains("(current)"),
+        "a fresh config is on the default"
+    );
+}
+
+#[test]
+fn unlimited_reasoning_persists_and_applies_live() {
+    let (mut app, _dir) = settings_app("settings-reasoning-unlimited");
+    app.set_local_reasoning(ai::ReasoningBudget::Unlimited);
+    assert!(
+        config_text().contains("local_reasoning_tokens = \"unlimited\""),
+        "{}",
+        config_text()
+    );
+    assert_eq!(
+        app.ai.local_reasoning_tokens,
+        ai::ReasoningBudget::Unlimited
+    );
+    assert_eq!(
+        crate::config::AiConfig::load().local_reasoning_tokens,
+        ai::ReasoningBudget::Unlimited,
+        "round-trips through the loader"
+    );
+}
+
+#[test]
+fn a_custom_reasoning_count_persists_and_a_bad_one_is_refused() {
+    let (mut app, _dir) = settings_app("settings-reasoning-custom");
+    app.apply_setting_text(SettingTextKnob::LocalReasoning, " 3000 ");
+    assert!(config_text().contains("local_reasoning_tokens = 3000"));
+    assert_eq!(
+        app.ai.local_reasoning_tokens,
+        ai::ReasoningBudget::Tokens(3000)
+    );
+
+    app.apply_setting_text(SettingTextKnob::LocalReasoning, "lots");
+    assert!(
+        app.message
+            .as_deref()
+            .unwrap_or("")
+            .contains("not \"lots\""),
+        "{:?}",
+        app.message
+    );
+    assert_eq!(
+        app.ai.local_reasoning_tokens,
+        ai::ReasoningBudget::Tokens(3000),
+        "a bad entry leaves the setting alone"
     );
 }
 

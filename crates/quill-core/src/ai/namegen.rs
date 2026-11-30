@@ -117,6 +117,7 @@ pub fn build_request(kind: Kind, constraints: &str, model: &str) -> Request {
         model: model.to_string(),
         max_tokens: MAX_OUTPUT_TOKENS,
         json_schema: Some(schema()),
+        reasoning: false,
     }
 }
 

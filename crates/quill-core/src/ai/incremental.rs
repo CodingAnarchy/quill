@@ -129,6 +129,7 @@ pub fn revise_request(
         model: model.to_string(),
         max_tokens,
         json_schema: Some(schema),
+        reasoning: false,
     }
 }
 

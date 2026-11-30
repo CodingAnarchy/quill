@@ -102,6 +102,7 @@ pub fn build_request(manuscript: String, model: &str) -> Request {
         model,
         schema(),
     )
+    .with_reasoning()
 }
 
 /// Parse a structured foreshadow reply.

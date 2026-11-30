@@ -14,6 +14,7 @@
 //! setters), standalone novels only.
 
 use super::App;
+use crate::ai;
 use crate::app::configure::validate_change;
 use crate::app::dispatch::vim_remap_actions;
 use crate::config;
@@ -34,6 +35,41 @@ const SERIES_STOPWORDS_GUIDANCE: &str =
     "In-app stopwords apply to a standalone novel — a multi-book series doesn't \
      carry per-book [analysis] yet. Manage the book as its own project to set its \
      stopwords.";
+
+/// The local reasoning presets (#1355), with what each can add to a pass over
+/// a chapter on a laptop. The timings are the Qwen3 8B measurements in
+/// `docs/ai-features.md` (about 4 tokens a second at chapter scale on an M5).
+const REASONING_PRESETS: &[(ai::ReasoningBudget, &str)] = &[
+    (
+        ai::ReasoningBudget::Tokens(0),
+        "Answer straight away; fastest, least considered",
+    ),
+    (
+        ai::ReasoningBudget::Tokens(1024),
+        "Up to about 4 minutes more per chapter on 8B",
+    ),
+    (
+        ai::ReasoningBudget::Tokens(2048),
+        "Up to about 8 minutes more per chapter on 8B",
+    ),
+    (
+        ai::ReasoningBudget::Tokens(4096),
+        "Up to about 16 minutes more per chapter on 8B",
+    ),
+    (
+        ai::ReasoningBudget::Unlimited,
+        "Think until done or memory runs out; can take far longer",
+    ),
+];
+
+/// A reasoning preset's row label.
+fn reasoning_label(budget: ai::ReasoningBudget) -> String {
+    match budget {
+        ai::ReasoningBudget::Tokens(0) => "Off".to_string(),
+        ai::ReasoningBudget::Tokens(n) => format!("{n} tokens"),
+        ai::ReasoningBudget::Unlimited => "Unlimited".to_string(),
+    }
+}
 
 impl App {
     /// Open the plain Settings menu (`settings`, #592): one row per editable knob,
@@ -90,6 +126,15 @@ impl App {
                 Command::OpenSettingPicker(SettingPicker::AiCommitMessages),
             ),
             PaletteItem::new(
+                "Local AI reasoning",
+                format!(
+                    "Currently: {}. How long the local model thinks before continuity, plot, \
+                     foreshadowing, and questions answer",
+                    self.ai.local_reasoning_tokens
+                ),
+                Command::OpenSettingPicker(SettingPicker::LocalReasoning),
+            ),
+            PaletteItem::new(
                 "Theme colors…",
                 "Override individual [theme] colors, applied live",
                 Command::OpenSettingPicker(SettingPicker::ThemeColors),
@@ -124,7 +169,60 @@ impl App {
                     PaletteItem::new("Off", "", Command::SetAiCommitMessages(false)),
                 ],
             ),
+            SettingPicker::LocalReasoning => self.open_local_reasoning_picker(),
         }
+    }
+
+    /// The local reasoning picker (#1355): the presets, each with what it costs
+    /// in waiting, then a custom count.
+    fn open_local_reasoning_picker(&mut self) {
+        let current = self.ai.local_reasoning_tokens;
+        let mut items: Vec<PaletteItem> = REASONING_PRESETS
+            .iter()
+            .map(|&(budget, blurb)| {
+                let mut detail = blurb.to_string();
+                if budget == ai::ReasoningBudget::DEFAULT {
+                    detail.push_str(" (default)");
+                }
+                if budget == current {
+                    detail.push_str(" (current)");
+                }
+                PaletteItem::new(
+                    reasoning_label(budget),
+                    detail,
+                    Command::SetLocalReasoning(budget),
+                )
+            })
+            .collect();
+        items.push(PaletteItem::new(
+            "Custom…",
+            "Any number of tokens",
+            Command::EditSettingText(SettingTextKnob::LocalReasoning),
+        ));
+        self.open_palette("Local AI reasoning", items);
+    }
+
+    /// Set `[ai] local_reasoning_tokens` (#1355). Like the commit-message
+    /// toggle, the session takes it at once.
+    pub(crate) fn set_local_reasoning(&mut self, budget: ai::ReasoningBudget) {
+        self.ai.local_reasoning_tokens = budget;
+        let literal = match budget {
+            ai::ReasoningBudget::Unlimited => "\"unlimited\"".to_string(),
+            ai::ReasoningBudget::Tokens(n) => n.to_string(),
+        };
+        let note = match budget {
+            ai::ReasoningBudget::Tokens(0) => {
+                "Local AI reasoning off: every pass answers straight away.".to_string()
+            }
+            ai::ReasoningBudget::Unlimited => {
+                "Local AI reasoning unlimited: the heavy passes think until they're done."
+                    .to_string()
+            }
+            ai::ReasoningBudget::Tokens(n) => {
+                format!("Local AI reasoning: up to {n} tokens before the heavy passes answer.")
+            }
+        };
+        self.persist_config_setting("ai", "local_reasoning_tokens", &literal, &note);
     }
 
     /// Open the theme picker (#592): the built-in themes, the active one noted.
@@ -293,6 +391,13 @@ impl App {
                     .unwrap_or_default(),
                 "one key; blank resets to the default".to_string(),
             ),
+            SettingTextKnob::LocalReasoning => (
+                match self.ai.local_reasoning_tokens {
+                    ai::ReasoningBudget::Tokens(n) => n.to_string(),
+                    ai::ReasoningBudget::Unlimited => "unlimited".to_string(),
+                },
+                "tokens; 0 for off, or unlimited".to_string(),
+            ),
         };
         let label = format!("{} ({hint}): ", knob.label());
         self.open_prompt(Pending::SetSettingText(knob), label, &current, None);
@@ -316,6 +421,17 @@ impl App {
             SettingTextKnob::Stopwords => self.apply_stopwords(text),
             SettingTextKnob::ThemeColor(field) => self.apply_theme_color(field, text),
             SettingTextKnob::KeyRemap(action) => self.apply_key_remap(action, text),
+            SettingTextKnob::LocalReasoning => {
+                if let Some(budget) = ai::ReasoningBudget::parse(text) {
+                    self.set_local_reasoning(budget);
+                } else {
+                    self.message = Some(format!(
+                        "Local AI reasoning takes a number of tokens, 0, or unlimited, not \"{}\".",
+                        text.trim()
+                    ));
+                    self.mode = self.editing_mode();
+                }
+            }
         }
     }
 

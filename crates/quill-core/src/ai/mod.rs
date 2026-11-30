@@ -127,6 +127,19 @@ pub trait Backend: Send + Sync {
     fn as_converse(&self) -> Option<&dyn tool_loop::Converse> {
         None
     }
+
+    /// Whether a request on this backend is reasoning right now (#1355), so the
+    /// status bar can say the local model is thinking rather than look hung.
+    /// Only the local backend ever reasons.
+    fn is_thinking(&self) -> bool {
+        false
+    }
+
+    /// Set how long a reasoning request may think (#1355), from
+    /// `[ai] local_reasoning_tokens`. Applied each time a cached backend is
+    /// handed out, so a changed setting takes effect on the next request. Only
+    /// the local backend reasons; the rest ignore it.
+    fn set_reasoning_budget(&self, _budget: ReasoningBudget) {}
 }
 
 /// One completion request. `cached_context` is the large, slowly-changing prefix
@@ -141,6 +154,21 @@ pub struct Request {
     /// response text is guaranteed-valid JSON for the caller to deserialize.
     /// `None` for a free-form reply.
     pub json_schema: Option<serde_json::Value>,
+    /// Whether the local model reasons before it answers (#1355): set by the
+    /// heavy passes that connect things across chapters, where a considered
+    /// answer is worth the wait. The local backend then lets Qwen3 think, within
+    /// a budget, before it writes the answer, and never returns the thinking.
+    /// The Claude backend ignores it.
+    pub reasoning: bool,
+}
+
+impl Request {
+    /// This request with local reasoning on (#1355).
+    #[must_use]
+    pub const fn with_reasoning(mut self) -> Self {
+        self.reasoning = true;
+        self
+    }
 }
 
 /// A completion result: the answer text and token usage.
@@ -322,8 +350,12 @@ pub fn vocab_context(heading: &str, vocab: &[(String, String)]) -> String {
 #[derive(Default)]
 pub struct Usage {
     pub input_tokens: u32,
+    /// Every token generated, reasoning included.
     pub output_tokens: u32,
     pub cache_read_tokens: u32,
+    /// How many of the output tokens were a local model's reasoning (#1355),
+    /// never shown; 0 when the request didn't reason.
+    pub reasoning_tokens: u32,
 }
 
 /// Why a request couldn't be completed (#319).
@@ -424,6 +456,7 @@ pub fn manuscript_request(
         model: model.to_string(),
         max_tokens: MAX_OUTPUT_TOKENS,
         json_schema: Some(schema),
+        reasoning: false,
     }
 }
 
@@ -503,6 +536,7 @@ pub use crate::config::BackendKind;
 /// that defines the type — so the keychain/router logic stays here in `ai` and the
 /// dependency direction stays `ai → config` (config gains no dependency on `ai`).
 pub use crate::config::AiConfig as Settings;
+pub use crate::config::ReasoningBudget;
 
 impl Settings {
     /// The resolved Claude API key, if any: `ANTHROPIC_API_KEY` → OS keychain →
@@ -690,6 +724,7 @@ pub fn build_qa_request(manuscript: String, question: &str, model: &str) -> Requ
         model: model.to_string(),
         max_tokens: 1024,
         json_schema: Some(qa_schema()),
+        reasoning: true,
     }
 }
 

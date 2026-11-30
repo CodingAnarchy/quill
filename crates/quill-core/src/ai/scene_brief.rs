@@ -27,6 +27,7 @@ pub fn build_request(chapter: String, model: &str) -> Request {
         model: model.to_string(),
         max_tokens: MAX_TOKENS.min(MAX_OUTPUT_TOKENS),
         json_schema: None,
+        reasoning: false,
     }
 }
 
