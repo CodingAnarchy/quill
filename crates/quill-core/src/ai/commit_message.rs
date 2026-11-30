@@ -9,10 +9,9 @@
 //! opening of chapter 3"), it doesn't quote the new text, and it doesn't judge
 //! or suggest anything.
 //!
-//! The reply is plain text, not schema-constrained JSON. A one-line answer
-//! needs no structure, and the plain path turns Qwen3's reasoning off with
-//! `/no_think`: under a schema the larger models pad with whitespace where
-//! their `<think>` block would go and can run out of tokens before the value.
+//! The reply is plain text, not schema-constrained JSON: a one-line answer
+//! needs no structure, and [`parse`] cleans whatever lead-in or quotes the model
+//! adds.
 
 use super::{AiError, Request};
 
