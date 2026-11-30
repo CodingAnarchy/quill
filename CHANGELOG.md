@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-11-30
+
+Quill drafts commit messages on the local model, verse scansion accepts
+ballad-style loosening and stanzas that stretch through the middle, and the
+larger local models now finish their AI passes.
+
 ### Added
 
 - Quill can draft your commit messages. With Settings > AI commit messages on
@@ -883,6 +889,7 @@ backups in-app.
 - **Pass-queue resume under `--features local`** — resuming the multi-pass queue
   no longer fails when built with the `local` feature.
 
+[1.5.0]: https://github.com/CodingAnarchy/quill/releases/tag/v1.5.0
 [1.4.1]: https://github.com/CodingAnarchy/quill/releases/tag/v1.4.1
 [1.4.0]: https://github.com/CodingAnarchy/quill/releases/tag/v1.4.0
 [1.3.0]: https://github.com/CodingAnarchy/quill/releases/tag/v1.3.0
