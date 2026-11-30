@@ -356,7 +356,9 @@ Sync once a remote is set.
 
 "Commit" snapshots the whole project. Quill saves the active chapter, shows you a
 pre-commit review — the changed files and a diff of what the commit captures — then
-asks for a message, so you never commit blind.
+asks for a message, so you never commit blind. With Settings > AI commit messages
+on, the local model drafts that message from the diff, and you edit it or press
+Enter to accept it. The diff never leaves your computer.
 
 To write the same book on more than one machine, point the project at a remote
 (Ctrl-V → "Set remote", then paste the URL — Quill uses your existing Git

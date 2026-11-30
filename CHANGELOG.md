@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Quill can draft your commit messages. With Settings > AI commit messages on
+  (`[ai] commit_messages = true`), confirming the pre-commit review asks the
+  local model for a one-line summary of the diff, and the message prompt opens
+  with it for you to edit or accept. The draft always runs on this computer,
+  whatever backend is set, and it only describes what changed; it never quotes
+  or writes prose for the book.
+
 - Verse stanzas can stretch through the middle. A meter length or a rhyme
   letter marked `+` repeats through every stanza's middle, however long it runs
   (`iambic tetrameter/trimeter/tetrameter+/trimeter`, `ABC+B`), so a ballad

@@ -56,8 +56,8 @@ fn the_menu_lists_every_knob() {
     };
     // Theme, width, smart typography, auto-pair, vim, autosave, typewriter,
     // focus, paragraph indent, annotation margin, daily goal cue, stopwords,
-    // automatic version history, theme colors, key bindings.
-    assert_eq!(p.items.len(), 15);
+    // automatic version history, AI commit messages, theme colors, key bindings.
+    assert_eq!(p.items.len(), 16);
     assert_eq!(p.title, "Settings");
 }
 
@@ -71,6 +71,20 @@ fn turning_automatic_history_off_persists_and_stops_snapshots() {
     assert!(toml.contains("automatic = false"), "{toml}");
     assert!(!app.history.automatic, "applied live");
     assert!(!app.auto_snapshots, "the snapshots stop at once");
+}
+
+#[test]
+fn turning_ai_commit_messages_on_persists_and_applies_live() {
+    let (mut app, _dir) = settings_app("settings-commit-messages");
+    app.set_ai_commit_messages(true);
+    let toml = config_text();
+    assert!(toml.contains("[ai]"), "{toml}");
+    assert!(toml.contains("commit_messages = true"), "{toml}");
+    assert!(app.ai.commit_messages, "applied live");
+    assert!(
+        crate::config::AiConfig::load().commit_messages,
+        "round-trips through the loader"
+    );
 }
 
 #[test]

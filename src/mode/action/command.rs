@@ -121,6 +121,8 @@ pub enum Command {
     SetSettingTheme(usize),
     /// Turn automatic version history on or off from the Settings menu (#1296).
     SetAutoHistory(bool),
+    /// Turn local-AI commit message drafts on or off, `[ai] commit_messages`.
+    SetAiCommitMessages(bool),
     /// Open the text prompt for a free-text / numeric Settings knob (#592) — the
     /// column width, the autosave interval, or the analysis stopwords.
     EditSettingText(SettingTextKnob),
@@ -143,6 +145,8 @@ pub enum SettingPicker {
     KeyBindings,
     /// On/off for automatic version history, `[history] automatic` (#1296).
     AutoHistory,
+    /// On/off for local-AI commit message drafts, `[ai] commit_messages`.
+    AiCommitMessages,
 }
 
 /// A numeric / free-text Settings knob the plain menu edits through a prompt (#592):
