@@ -212,6 +212,12 @@ pub fn settings_vocab() -> Vec<(String, String)> {
             .to_string(),
     ));
     v.push((
+        "ai.commit_messages".to_string(),
+        "Draft each commit's message from the diff with the local AI model, for the author \
+         to edit or accept (true/false)"
+            .to_string(),
+    ));
+    v.push((
         "dictionary.add".to_string(),
         "Add a word — an invented name, place, or coined term — to the project's custom spell-check \
          dictionary so it stops being flagged (one word; repeat the key for several)"

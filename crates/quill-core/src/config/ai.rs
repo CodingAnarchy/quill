@@ -190,6 +190,11 @@ pub struct AiConfig {
     /// the cloud assistant loop's cap is unaffected.
     #[serde(default = "default_retrieval_max_turns")]
     pub retrieval_max_turns: usize,
+    /// Draft each manual commit's message from the diff on the local model, and
+    /// open the commit prompt with it for the author to edit or accept. Off by
+    /// default. Always runs on-device, whatever `backend` says, so the diff of an
+    /// unpublished book never leaves the machine for a log line.
+    pub commit_messages: bool,
     /// Memoized OS-keychain read for the Claude key, so the store is consulted at
     /// most once per session rather than on every palette-gating check (and, on a
     /// changed dev binary, prompts at most once). Not config — skipped on load and
@@ -218,6 +223,7 @@ impl Default for AiConfig {
             background_batch_update: false,
             verify_on_idle: false,
             retrieval_max_turns: default_retrieval_max_turns(),
+            commit_messages: false,
             keychain_cache: OnceCell::new(),
         }
     }

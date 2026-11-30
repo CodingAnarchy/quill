@@ -16,6 +16,7 @@ pub mod bible;
 pub mod brainstorm;
 pub mod character;
 mod claude;
+pub mod commit_message;
 pub mod config_gen;
 #[cfg(feature = "local")] // constrained decoding only drives the local backend (#406)
 pub mod constrain;
@@ -214,6 +215,9 @@ pub enum Outcome {
     Config(Result<config_gen::GeneratedConfig, AiError>),
     /// A story bible extracted from imported notes (#283).
     Import(Result<import::Imported, AiError>),
+    /// A commit message drafted from the diff on the local model, to prefill
+    /// the commit prompt.
+    CommitMessage(Result<String, AiError>),
     /// In-context thesaurus / word search candidates (#290).
     Thesaurus(Result<Vec<thesaurus::Word>, AiError>),
     /// Name-generator candidates — character / place / term (#610).
@@ -272,6 +276,7 @@ impl Outcome {
             Self::Workflow(r) => r.as_ref().err(),
             Self::Config(r) => r.as_ref().err(),
             Self::Import(r) => r.as_ref().err(),
+            Self::CommitMessage(r) => r.as_ref().err(),
             Self::Thesaurus(r) => r.as_ref().err(),
             Self::NameGen(r) => r.as_ref().err(),
             Self::SemanticFind(r) => r.as_ref().err(),

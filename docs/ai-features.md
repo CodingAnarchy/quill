@@ -45,6 +45,7 @@ model = "claude-opus-4-8"      # Claude model; the local backend picks its own
 cost_threshold = 0.20          # confirm before a Claude pass estimated above this (USD)
 refresh_after_changes = 5      # rebuild a bible fully once this many chapters change (else revise incrementally)
 embed_model = "minilm"         # on-device embedding model for grounded-Ask retrieval (#831); empty ⇒ the default
+commit_messages = false        # draft each commit's message from the diff on the local model, always on-device
 # The key is NOT kept here — run "Set Claude API key" from the Ctrl-K menu to
 # store it in the OS keychain (see "Where the API key lives" below). A legacy
 # plaintext `api_key = "sk-ant-..."` still works but is the lowest precedence.

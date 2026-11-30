@@ -360,6 +360,17 @@ impl App {
         self.build_spec(self.ai.backend(), None)
     }
 
+    /// The local backend, whatever the session backend is, for a small request
+    /// that must stay on the machine (a commit message drafted from the diff):
+    /// the smallest of the author's `local_models`, or the hardware-recommended
+    /// model when none are set, with no Claude fallback.
+    pub(in crate::app) fn local_backend_spec(&self) -> Result<BackendSpec, ai::AiError> {
+        let model = ai::model_select::available(&self.ai.local_models)
+            .first()
+            .copied();
+        self.build_spec(ai::BackendKind::Local, model)
+    }
+
     /// A label for the backend a running AI request is using (#372) — `Claude` or
     /// `local` — for the in-flight status indicator. Defaults to the session
     /// backend's label when nothing is recorded.
@@ -472,6 +483,7 @@ impl App {
             Outcome::Workflow(r) => self.apply_generated_workflow(r),
             Outcome::Config(r) => self.apply_generated_config(r),
             Outcome::Import(r) => self.apply_import(r),
+            Outcome::CommitMessage(r) => self.apply_commit_message(r),
             Outcome::Thesaurus(r) => self.apply_thesaurus(r),
             Outcome::NameGen(r) => self.apply_namegen(r),
             Outcome::SemanticFind(r) => self.apply_semantic_find(r),
