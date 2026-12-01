@@ -46,7 +46,7 @@ cost_threshold = 0.20          # confirm before a Claude pass estimated above th
 refresh_after_changes = 5      # rebuild a bible fully once this many chapters change (else revise incrementally)
 embed_model = "minilm"         # on-device embedding model for grounded-Ask retrieval (#831); empty ⇒ the default
 commit_messages = false        # draft each commit's message from the diff on the local model, always on-device
-local_reasoning_tokens = 1024   # how long a local model thinks before the heavy passes answer; 0 = off, or "unlimited"
+local_reasoning_tokens = 4096   # how long a local model thinks before the heavy passes answer; 0 = off, or "unlimited"
 # The key is NOT kept here — run "Set Claude API key" from the Ctrl-K menu to
 # store it in the OS keychain (see "Where the API key lives" below). A legacy
 # plaintext `api_key = "sk-ant-..."` still works but is the lowest precedence.
@@ -179,7 +179,7 @@ How long a pass may think is up to you: **Settings > Local AI reasoning**, or
 
 ```toml
 [ai]
-local_reasoning_tokens = 1024        # the default; 0 turns reasoning off
+local_reasoning_tokens = 4096        # the default; 0 turns reasoning off
 # local_reasoning_tokens = "unlimited"  # think until the model stops
 ```
 
@@ -196,12 +196,23 @@ Reading the chapters first takes its own time: about 23 seconds for three
 chapters on 8B, 41 on 14B, and a minute for six chapters on 8B.
 
 The model often stops well short of its limit: on a short continuity check, 8B
-thought for about 280 tokens and 14B for about 190. Each extra 1,024 tokens of
-limit adds roughly the same again, so `"unlimited"` can add many minutes.
+thought for about 280 tokens and 14B for about 190, and over six chapters 8B
+stopped at about 900. Each extra 1,024 tokens it does think adds roughly the
+time above, so `"unlimited"` can add many minutes.
+
+Why 4,096 by default (#1360): on three chapters of *Pride and Prejudice* with
+Bingley's family moved to Cornwall, neither 8B nor 14B saw the contradiction
+without thinking; both called the text consistent. Asked to list contradictions
+and given room to think, both caught it after about 2,500 to 3,000 tokens of
+thinking. 1,024 cut that off. The continuity pass itself still misses it,
+because it asks for the timeline and the contradictions at once (#1372).
 
 The limit is also capped by what fits. Thinking never takes room the manuscript
 or the answer needs, in the model's window or in GPU memory, so a pass that's
-near either limit thinks less, or not at all, rather than failing. On a Mac,
+near either limit thinks less, or not at all, rather than failing. The room
+kept for the answer is 2,048 tokens, more than any pass's answer has needed; an
+answer that still runs past what the model can hold stops with a message
+instead of failing partway. On a Mac,
 GPU memory can be the tighter of the two: on a 24 GB M5, Qwen3 8B holds about
 30,000 tokens of prompt, thinking, and answer together, and 14B about 15,000. A
 prompt bigger than that is refused before it starts, with a message, rather than

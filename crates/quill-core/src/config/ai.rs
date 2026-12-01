@@ -181,7 +181,7 @@ impl<'de> Deserialize<'de> for ReasoningBudget {
 }
 
 /// The default reasoning budget in tokens; see [`ReasoningBudget::DEFAULT`].
-pub const DEFAULT_REASONING_TOKENS: u32 = 1024;
+pub const DEFAULT_REASONING_TOKENS: u32 = 4096;
 
 /// AI configuration for the `[ai]` section, loaded from the user's home config —
 /// never the project dir, so an unpublished draft and the key stay separate. Off

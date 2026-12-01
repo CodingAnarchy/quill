@@ -161,6 +161,30 @@ fn unlimited_thinking_runs_to_the_edge_of_the_window() {
 }
 
 #[test]
+fn a_six_chapter_pass_on_14b_still_has_room_to_think() {
+    // 14B on a 24 GB Mac holds about 15,000 tokens; six chapters take 10,064.
+    // Holding back the whole 8,192-token answer cap left no room at all.
+    assert_eq!(think_budget(4_096, 10_064, 8_192, 4, 15_000), None);
+    assert_eq!(
+        think_budget(4_096, 10_064, answer_reserve(8_192), 4, 15_000),
+        Some(2_884)
+    );
+}
+
+#[test]
+fn a_short_answer_cap_is_held_back_whole() {
+    assert_eq!(answer_reserve(1_024), 1_024);
+    assert_eq!(answer_reserve(8_192), ANSWER_RESERVE);
+}
+
+#[test]
+fn the_answer_stops_at_what_the_model_can_hold() {
+    assert_eq!(answer_limit(8_192, 40_960, 10_000), 8_192);
+    assert_eq!(answer_limit(8_192, 15_000, 12_948), 2_052);
+    assert_eq!(answer_limit(8_192, 15_000, 15_000), 0);
+}
+
+#[test]
 fn a_nearly_full_window_or_a_zero_budget_answers_without_thinking() {
     assert_eq!(think_budget(1_024, 32_700, 8_192, 4, 40_960), None);
     assert_eq!(think_budget(1_024, 40_000, 8_192, 4, 40_960), None);
