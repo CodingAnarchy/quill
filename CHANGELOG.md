@@ -60,6 +60,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tries to end its turn early; it finishes the answer instead.
 - A local AI pass no longer fills its answer with blank space or breaks a
   string across lines, which left the result unreadable on longer passes.
+- A local AI pass over more than about 2,000 tokens of text no longer drops
+  words, mixes up its fields, or repeats itself until it runs out of room. The
+  candle library built the model's sense of word position at half precision,
+  so past 2,000 tokens it couldn't tell neighbouring words apart; Quill builds
+  with a fix until a candle release includes it. The local model is also shown
+  the shape its answer should take, and a pass that still starts repeating
+  itself stops early with a clear message instead of running on (#1360).
 - Re-running `install.sh` to upgrade on a Mac no longer leaves a `quill` that
   is killed as soon as it starts. The script now swaps in a new file instead
   of overwriting the old binary in place.

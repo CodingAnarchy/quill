@@ -38,10 +38,32 @@ fn a_prompt_past_the_gpu_memory_is_refused_before_candle() {
 }
 
 #[test]
-fn trailing_whitespace_counts_the_run_at_the_end() {
-    assert_eq!(trailing_whitespace("{\"a\": 1,\n    "), 5);
-    assert_eq!(trailing_whitespace("{\"a\": 1"), 0);
-    assert_eq!(trailing_whitespace(""), 0);
+fn trailing_whitespace_is_the_run_at_the_end() {
+    assert_eq!(trailing_whitespace("{\"a\": 1,\n    "), "\n    ");
+    assert_eq!(trailing_whitespace("{\"a\": 1"), "");
+    assert_eq!(trailing_whitespace(""), "");
+}
+
+#[test]
+fn formatted_json_has_plain_whitespace() {
+    let pretty =
+        "{\n  \"events\": [\n    {\n      \"chapter\": \"Chapter 1\",\n\t\"n\": 1\n    }\n  ]\n}";
+    assert!(plain_whitespace(pretty));
+    assert!(plain_whitespace("{\"a\": 1, \"b\": [1, 2]}"));
+    // A run still being written: a line break and part of its indent.
+    assert!(plain_whitespace("{\n   "));
+}
+
+#[test]
+fn padding_is_not_plain_whitespace() {
+    assert!(!plain_whitespace("\"story_order\":  3"), "two spaces");
+    assert!(!plain_whitespace("1,\n\n  \"a\""), "a blank line");
+    assert!(
+        !plain_whitespace("1, \n\"a\""),
+        "a space before the line break"
+    );
+    let deep = format!("{{\n{}\"a\": 1}}", " ".repeat(MAX_INDENT + 1));
+    assert!(!plain_whitespace(&deep), "an indent past the limit");
 }
 
 #[test]

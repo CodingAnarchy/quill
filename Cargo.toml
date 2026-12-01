@@ -158,11 +158,13 @@ missing_const_for_fn = "deny"
 # positive with a local #[allow(clippy::option_if_let_else)] if it gets chatty.
 option_if_let_else = "deny"
 
-# Candle 0.11.1 plus one fix for its quantized Qwen3 on Metal: a growable f16
+# Candle 0.11.1 plus two fixes to its quantized Qwen3. On Metal, a growable f16
 # KV cache and the fused SDPA kernel, so local passes over chapters run several
-# times faster and fit in GPU memory (#1358). Drop this patch once a candle
-# release includes the fix.
+# times faster and fit in GPU memory (#1358). Everywhere, RoPE positions built in
+# f32: in f16, positions past 2048 rounded together, so on a long prompt the
+# model couldn't tell its latest tokens apart and dropped words or looped
+# (#1360). Drop this patch once a candle release includes both.
 [patch.crates-io]
-candle-core = { git = "https://github.com/CodingAnarchy/candle", rev = "21bc170e7c10a4b4a2e77c9dca499e121c3cd449" }
-candle-nn = { git = "https://github.com/CodingAnarchy/candle", rev = "21bc170e7c10a4b4a2e77c9dca499e121c3cd449" }
-candle-transformers = { git = "https://github.com/CodingAnarchy/candle", rev = "21bc170e7c10a4b4a2e77c9dca499e121c3cd449" }
+candle-core = { git = "https://github.com/CodingAnarchy/candle", rev = "465f2737dd0d092e90a15102f19ce2c32d7afa92" }
+candle-nn = { git = "https://github.com/CodingAnarchy/candle", rev = "465f2737dd0d092e90a15102f19ce2c32d7afa92" }
+candle-transformers = { git = "https://github.com/CodingAnarchy/candle", rev = "465f2737dd0d092e90a15102f19ce2c32d7afa92" }
