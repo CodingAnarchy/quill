@@ -23,7 +23,7 @@ pub use local::{
     checkout_branch, commit, commit_findings, create_branch, create_tag, current_branch, diff,
     diff_file_to_worktree, diff_tree_to_worktree, exclude_editor_state, finalize_branch_merge,
     init, is_repo, list_branches, list_tags, log, merge_branch, restore, restore_all,
-    set_tag_message, show_file_at, status, CommitMeta, MergeOutcome, TagMeta,
+    set_tag_message, show_file_at, status, unmerged_drafts, CommitMeta, MergeOutcome, TagMeta,
 };
 pub use local::{compare_prose, file_log, Change, FileVersion};
 pub use local::{

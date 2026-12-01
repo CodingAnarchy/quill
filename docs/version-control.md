@@ -168,10 +168,12 @@ bar says your edits weren't sent, and the next sync sends them.
 The result is one shared history both machines can push and pull, with each
 side's edits preserved.
 
-To keep the iPhone's edits apart until you merge them, set
-`[quill.sync] device_branches = true` in the book's `book.toml`. The phone then
+To keep the iPhone's edits apart until you merge them, turn on **Settings >
+iPhone edits on their own branch** for the book (it sets `[quill.sync]
+device_branches = true` in `book.toml`), then commit and sync. The phone then
 writes on its own branch (`phone/<its name>`), and your Sync keeps that branch
-current in Drafts and says when it has edits your branch doesn't. Merge it from
+current in Drafts, marked "edits to merge" while it has edits your branch
+doesn't. Merge it from
 Drafts as you would any draft. The phone brings your edits in the same way, when
 you ask it to. See "A branch per device" in [ios.md](ios.md).
 

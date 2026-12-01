@@ -247,3 +247,24 @@ fn merging_a_conflicting_draft_opens_the_resolution_ui() {
         "the resolved merge committed: {summaries:?}"
     );
 }
+
+#[test]
+fn a_phones_branch_with_work_to_merge_is_marked() {
+    let (mut app, dir) = committed_app("drafts-phone-waiting");
+    let root = dir.to_path_buf();
+    // A phone branch one commit ahead of main, and one with nothing new.
+    let repo = git2::Repository::open(&root).unwrap();
+    let head = repo.head().unwrap().peel_to_commit().unwrap();
+    repo.branch("phone/old", &head, false).unwrap();
+    repo.branch("phone/matts-iphone", &head, false).unwrap();
+    crate::vcs::checkout_branch(&root, "phone/matts-iphone").unwrap();
+    fs::write(root.join("one.md"), "written on the phone\n").unwrap();
+    crate::vcs::commit(&root, "Edits on iPhone").unwrap();
+    crate::vcs::checkout_branch(&root, "master").unwrap();
+
+    git_palette_run(&mut app, "Drafts");
+    let Mode::Drafts(menu) = &app.mode else {
+        panic!("expected the drafts overlay to be open");
+    };
+    assert_eq!(menu.unmerged, ["phone/matts-iphone"]);
+}

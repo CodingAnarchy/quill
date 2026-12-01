@@ -124,6 +124,9 @@ pub enum Command {
     SetAutoHistory(bool),
     /// Turn local-AI commit message drafts on or off, `[ai] commit_messages`.
     SetAiCommitMessages(bool),
+    /// Keep the iPhone's edits on its own branch for this book, or not,
+    /// `[quill.sync] device_branches` in `book.toml` (#1364).
+    SetDeviceBranches(bool),
     /// Set how long a local model reasons before the heavy passes answer,
     /// `[ai] local_reasoning_tokens` (#1355).
     SetLocalReasoning(ai::ReasoningBudget),
@@ -151,6 +154,9 @@ pub enum SettingPicker {
     AutoHistory,
     /// On/off for local-AI commit message drafts, `[ai] commit_messages`.
     AiCommitMessages,
+    /// On/off for a branch per device in this book, `[quill.sync]
+    /// device_branches` (#1364).
+    DeviceBranches,
     /// The local reasoning limit, `[ai] local_reasoning_tokens` (#1355): off, a
     /// few token counts, unlimited, or a custom count.
     LocalReasoning,

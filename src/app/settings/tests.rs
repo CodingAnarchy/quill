@@ -56,9 +56,9 @@ fn the_menu_lists_every_knob() {
     };
     // Theme, width, smart typography, auto-pair, vim, autosave, typewriter,
     // focus, paragraph indent, annotation margin, daily goal cue, stopwords,
-    // automatic version history, AI commit messages, local AI reasoning, theme
-    // colors, key bindings.
-    assert_eq!(p.items.len(), 17);
+    // automatic version history, iPhone edits on their own branch, AI commit
+    // messages, local AI reasoning, theme colors, key bindings.
+    assert_eq!(p.items.len(), 18);
     assert_eq!(p.title, "Settings");
 }
 
@@ -542,4 +542,34 @@ fn series_stopwords_guide_to_a_standalone_and_leave_the_manifest_untouched() {
     assert!(!msg.contains("isn't supported yet"), "{msg:?}");
     assert!(!msg.contains("per book by hand"), "{msg:?}");
     assert_eq!(manifest_text(&dir), before, "series manifest untouched");
+}
+
+#[test]
+fn a_branch_per_device_is_saved_in_the_book_itself() {
+    let (mut app, dir) = settings_app("settings-device-branches");
+    app.set_device_branches(true);
+    let manifest = manifest_text(&dir);
+    assert!(manifest.contains("[quill.sync]"), "{manifest}");
+    assert!(manifest.contains("device_branches = true"), "{manifest}");
+    assert!(
+        manifest.contains("[[chapters]]"),
+        "the rest is kept: {manifest}"
+    );
+    assert!(crate::config::SyncConfig::for_project(&dir).device_branches);
+    assert!(
+        app.message
+            .as_deref()
+            .is_some_and(|m| m.contains("Commit and sync")),
+        "{:?}",
+        app.message
+    );
+
+    app.set_device_branches(false);
+    assert!(!crate::config::SyncConfig::for_project(&dir).device_branches);
+    assert!(!config_text_exists(), "nothing went to the global config");
+}
+
+/// Whether a global config file was written at all.
+fn config_text_exists() -> bool {
+    config::config_path().is_some_and(|p| p.exists())
 }

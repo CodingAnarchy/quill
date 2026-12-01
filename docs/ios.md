@@ -418,8 +418,10 @@ The work is in git history at every step, on both devices. This is
 ### A branch per device
 
 When you write different things on the phone and the laptop, you can keep
-the phone's edits apart until you choose to merge them. Add this to the
-book's `book.toml` (it travels with the book, so every device follows it):
+the phone's edits apart until you choose to merge them. On the desktop, turn
+on **Settings > iPhone edits on their own branch** for the book, then commit
+and sync. That writes this to the book's `book.toml`, which travels with the
+book, so every device follows it:
 
 ```toml
 [quill.sync]
@@ -432,7 +434,8 @@ for it in **Settings > This iPhone** (`Matt's iPhone` becomes
 
 - **The phone's edits into main:** the phone's Sync sends its branch. The
   desktop's next sync adds it to Drafts and says it has edits main doesn't.
-  Merge it there; a chapter changed on both opens the conflict resolver. The
+  Drafts marks it "edits to merge". Merge it there; a chapter changed on both
+  opens the conflict resolver. The
   desktop's Sync then sends main.
 - **Main's edits into the phone:** the phone's Sync says when main has edits
   it doesn't, and shows **Bring In Main**. Tap it to merge them in. If a
