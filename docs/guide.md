@@ -362,8 +362,9 @@ Enter to accept it. The diff never leaves your computer.
 
 To write the same book on more than one machine, point the project at a remote
 (Ctrl-V → "Set remote", then paste the URL — Quill uses your existing Git
-credentials). "Sync" is then the key action: it fetches the remote and merges its
-chapter edits with yours, chapter by chapter. Chapters only one side changed fold
+credentials). "Sync" is then the key action: it fetches the remote, merges its
+chapter edits with yours chapter by chapter, and sends the result back, the same
+as the iPhone app's sync. Chapters only one side changed fold
 in cleanly; chapters both sides changed differently come back as conflicts to
 resolve. Sync commits nothing over unsaved work — it saves first and asks you to
 commit a dirty tree before running. (Push and Pull are the one-way halves if you

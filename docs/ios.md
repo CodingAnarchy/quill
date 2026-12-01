@@ -399,13 +399,18 @@ The phone never asks you to resolve a conflict on its small screen:
 - **Different chapters changed** on each side: they merge on their own, and
   both devices end up with both edits.
 - **The same chapter changed** on both sides: the phone pushes its work to a
-  draft named for the day (`phone/2026-10-26`, then `phone/2026-10-26-2`), tells
-  you so, and takes the remote's version. The next desktop sync adds that draft
+  draft named for the day (`phone/2026-10-26`, then `phone/2026-10-26-2`) and
+  tells you which chapters clashed. It keeps your edits to every other chapter,
+  sends those to the remote, and shows the remote's version of just the
+  chapters that clashed, so you can keep writing. The next desktop sync adds that draft
   to the desktop's Drafts list and says so. Merging it there opens the usual
-  conflict resolver. Once the desktop pushes the merge, the phone's next sync
-  brings in the merged text.
+  conflict resolver. The desktop's next sync sends the merge, and the phone's
+  next sync brings in the merged text.
 - **No network** (or a rejected token): the edits stay committed on the phone
   and go out on the next sync that reaches the remote.
+- **The send fails after the merge** (the desktop pushed in between): the
+  remote's edits still come in and the open chapter reloads, the status line
+  says "Not sent", and the phone's edits go out on the next sync.
 
 The work is in git history at every step, on both devices. This is
 `vcs::sync_or_divert` in `quill-core`.
