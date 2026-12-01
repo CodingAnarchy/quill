@@ -204,8 +204,7 @@ Why 4,096 by default (#1360): on three chapters of *Pride and Prejudice* with
 Bingley's family moved to Cornwall, neither 8B nor 14B saw the contradiction
 without thinking; both called the text consistent. Asked to list contradictions
 and given room to think, both caught it after about 2,500 to 3,000 tokens of
-thinking. 1,024 cut that off. The continuity pass itself still misses it,
-because it asks for the timeline and the contradictions at once (#1372).
+thinking. 1,024 cut that off.
 
 The limit is also capped by what fits. Thinking never takes room the manuscript
 or the answer needs, in the model's window or in GPU memory, so a pass that's
@@ -773,6 +772,26 @@ can edit any bible entry; edits are treated as ground truth on the next pass.
   continuity findings in the progress report).
 - Adaptive thinking does the cross-referencing reasoning; findings are
   structured so the author can dismiss or jump to each.
+- **On a local model it runs in two steps (#1372).** Asked for the timeline and
+  the contradictions in one answer, Qwen3 spent its effort on the timeline and
+  reported no contradictions at all. So it builds the timeline first, answering
+  straight away, then checks for contradictions on their own, thinking first
+  (the status bar shows `⟳ local · thinking` for that step). The result is the
+  same timeline and findings as before. Claude still does it in one request.
+
+  What to expect, measured on a 24 GB M5 with the default 4,096 thinking tokens,
+  on chapters 1 to 3 of *Pride and Prejudice*:
+
+  | | 14B | 8B |
+  |---|---|---|
+  | Bingley's family planted in Cornwall (against "the north of England") | caught | missed |
+  | The same chapters, unaltered | no findings | one false alarm |
+  | Time | about 4 minutes | about 3.5 minutes |
+
+  Both also flagged Austen's own corrected rumour (Bingley bringing "five
+  sisters and a cousin") as a contradiction at times, and over six chapters
+  neither caught the four planted contradictions. Treat local findings as
+  leads to check, and use 14B or Claude when the check matters.
 
 ### 3. Scaffolding (outlines & TODO notations)
 

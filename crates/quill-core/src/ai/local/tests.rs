@@ -444,7 +444,13 @@ fn measure_reasoning_on_a_real_pass() {
     backend.set_reasoning_budget(budget);
 
     let started = Instant::now();
-    let resp = backend.complete(&req).expect("completion");
+    // Continuity runs as the app runs it: in two steps on a local model (#1372).
+    let resp = if pass == "plot" {
+        backend.complete(&req)
+    } else {
+        continuity::complete(&backend, &req)
+    }
+    .expect("completion");
     let secs = started.elapsed().as_secs_f64();
     println!(
         "BENCH pass={pass} limit={limit} prompt={} thought={} answer={} secs={secs:.1}",

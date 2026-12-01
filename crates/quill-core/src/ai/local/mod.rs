@@ -513,6 +513,10 @@ impl Backend for LocalBackend {
         Some(self)
     }
 
+    fn on_device(&self) -> bool {
+        true
+    }
+
     fn is_thinking(&self) -> bool {
         self.thinking.load(Ordering::Relaxed)
     }
