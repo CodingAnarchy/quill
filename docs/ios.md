@@ -415,6 +415,32 @@ The phone never asks you to resolve a conflict on its small screen:
 The work is in git history at every step, on both devices. This is
 `vcs::sync_or_divert` in `quill-core`.
 
+### A branch per device
+
+When you write different things on the phone and the laptop, you can keep
+the phone's edits apart until you choose to merge them. Add this to the
+book's `book.toml` (it travels with the book, so every device follows it):
+
+```toml
+[quill.sync]
+device_branches = true
+```
+
+Then the laptop writes on main and the phone writes on its own branch, named
+for it in **Settings > This iPhone** (`Matt's iPhone` becomes
+`phone/matts-iphone`). Merging works the same way in each direction:
+
+- **The phone's edits into main:** the phone's Sync sends its branch. The
+  desktop's next sync adds it to Drafts and says it has edits main doesn't.
+  Merge it there; a chapter changed on both opens the conflict resolver. The
+  desktop's Sync then sends main.
+- **Main's edits into the phone:** the phone's Sync says when main has edits
+  it doesn't, and shows **Bring In Main**. Tap it to merge them in. If a
+  chapter changed on both, nothing changes on the phone; merge the phone's
+  branch on the desktop first, and then Bring In Main is clean.
+
+This is `vcs::device_sync` and `vcs::merge_main` in `quill-core` (#1364).
+
 The app also keeps Quill's own editor state (`.quill/`) out of git through
 `.git/info/exclude`, so a repository set up without Quill's `.gitignore`
 still pulls cleanly.

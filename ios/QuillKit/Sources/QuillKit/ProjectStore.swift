@@ -15,6 +15,9 @@ public final class ProjectStore {
     public private(set) var remote: String?
     /// True while a pull or sync is running.
     public private(set) var pulling = false
+    /// In a book that keeps a branch per device (#1364), how many of main's
+    /// commits this phone's branch didn't have at the last sync.
+    public private(set) var mainWaiting: UInt32 = 0
 
     private var project: QuillProject?
 
@@ -83,13 +86,36 @@ public final class ProjectStore {
 
     /// Sync with the remote (#1233): commit this phone's saved edits with
     /// `commitMessage`, merge the remote's, and push, or park conflicting work
-    /// on a `phone/<date>` draft. Returns `nil` when a sync is already running.
-    /// The caller saves the open chapter and supplies the token first.
-    public func sync(commitMessage: String) async throws -> SyncReport? {
+    /// on a `phone/<date>` draft. A book that keeps a branch per device
+    /// (#1364) syncs `device`'s own branch instead. Returns `nil` when a sync
+    /// is already running. The caller saves the open chapter and supplies the
+    /// token first.
+    public func sync(commitMessage: String, device: String = "iPhone") async throws -> SyncReport? {
         guard let project, !pulling else { return nil }
         pulling = true
         defer { pulling = false }
-        let report = try await Task.detached { try project.sync(commitMessage: commitMessage) }.value
+        let report = try await Task.detached {
+            try project.sync(commitMessage: commitMessage, device: device)
+        }.value
+        mainWaiting = report.mainWaiting
+        refresh()
+        return report
+    }
+
+    /// Whether the open book keeps a branch per device (#1364).
+    public var deviceBranches: Bool {
+        (try? project?.deviceBranches()) ?? false
+    }
+
+    /// Bring main's edits into this phone's branch (#1364). Returns `nil`
+    /// when a sync is already running. The caller saves the open chapter and
+    /// supplies the token first.
+    public func mergeMain() async throws -> MainMergeReport? {
+        guard let project, !pulling else { return nil }
+        pulling = true
+        defer { pulling = false }
+        let report = try await Task.detached { try project.mergeMain() }.value
+        if report.clashes.isEmpty { mainWaiting = 0 }
         refresh()
         return report
     }

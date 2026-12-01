@@ -6,6 +6,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use quill_core::config::SyncConfig;
 use quill_core::vcs;
 
 use crate::{QuillError, QuillProject};
@@ -52,6 +53,22 @@ pub struct SyncReport {
     /// Whether this phone's edits are still waiting to go out: the remote's
     /// came in, but the push failed. They go out on the next sync.
     pub unsent: bool,
+    /// In a book that keeps a branch per device (#1364), how many of main's
+    /// commits this phone's branch doesn't have yet; 0 otherwise.
+    pub main_waiting: u32,
+}
+
+/// What bringing main into this phone's branch did (#1364).
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct MainMergeReport {
+    /// The sentence to show.
+    pub message: String,
+    /// Whether chapters on disk changed, so an open chapter must reload.
+    pub reload: bool,
+    /// Whether the merge couldn't be sent yet; it goes out on the next sync.
+    pub unsent: bool,
+    /// The chapters that changed on both, when nothing could be merged here.
+    pub clashes: Vec<String>,
 }
 
 #[uniffi::export]
@@ -60,11 +77,33 @@ impl QuillProject {
     /// `commit_message`, which names the device), merge the remote's, and
     /// push. When a chapter changed on both sides, this phone's work goes to a
     /// `phone/<date>` draft for the desktop to merge; the phone keeps its other
-    /// edits and shows the remote's version of the contested chapters. The
-    /// project is reopened after, so cached counts are current. The caller
-    /// saves any open chapter first.
-    pub fn sync(self: Arc<Self>, commit_message: &str) -> Result<SyncReport, QuillError> {
+    /// edits and shows the remote's version of the contested chapters.
+    ///
+    /// A book that keeps a branch per device (#1364) syncs `device`'s own
+    /// branch instead, and never merges main in here; that's [`merge_main`].
+    ///
+    /// The project is reopened after, so cached counts are current. The
+    /// caller saves any open chapter first.
+    ///
+    /// [`merge_main`]: QuillProject::merge_main
+    pub fn sync(
+        self: Arc<Self>,
+        commit_message: &str,
+        device: &str,
+    ) -> Result<SyncReport, QuillError> {
         let root = self.lock().get()?.root.clone();
+        if SyncConfig::for_project(&root).device_branches {
+            let out = vcs::device_sync(&root, device, commit_message)
+                .map_err(|message| QuillError::Remote { message })?;
+            self.reopen()?;
+            return Ok(SyncReport {
+                message: out.summary,
+                draft: None,
+                reload: out.reload,
+                unsent: out.unsent,
+                main_waiting: u32::try_from(out.main_ahead).unwrap_or(u32::MAX),
+            });
+        }
         let outcome = vcs::sync_or_divert(&root, commit_message)
             .map_err(|message| QuillError::Remote { message })?;
         self.reopen()?;
@@ -78,6 +117,7 @@ impl QuillProject {
                 draft: None,
                 reload,
                 unsent,
+                main_waiting: 0,
             },
             vcs::DeviceSync::Diverted {
                 draft,
@@ -89,6 +129,49 @@ impl QuillProject {
                 draft: Some(draft),
                 reload: true,
                 unsent,
+                main_waiting: 0,
+            },
+        })
+    }
+
+    /// Whether this book keeps a branch per device (#1364), so the phone
+    /// offers to bring main's edits in.
+    pub fn device_branches(&self) -> Result<bool, QuillError> {
+        Ok(SyncConfig::for_project(&self.lock().get()?.root).device_branches)
+    }
+
+    /// Bring main's edits into this phone's branch (#1364), when the author
+    /// asks. A clean merge lands and is sent. When a chapter changed on both,
+    /// nothing changes here and the message says to merge this phone's branch
+    /// on the desktop first. The project is reopened after a merge.
+    pub fn merge_main(self: Arc<Self>) -> Result<MainMergeReport, QuillError> {
+        let root = self.lock().get()?.root.clone();
+        let out = vcs::merge_main(&root).map_err(|message| QuillError::Remote { message })?;
+        Ok(match out {
+            vcs::MainMerge::UpToDate => MainMergeReport {
+                message: "This phone already has everything on main.".to_string(),
+                reload: false,
+                unsent: false,
+                clashes: Vec::new(),
+            },
+            vcs::MainMerge::Merged { summary, unsent } => {
+                self.reopen()?;
+                MainMergeReport {
+                    message: summary,
+                    reload: true,
+                    unsent,
+                    clashes: Vec::new(),
+                }
+            }
+            vcs::MainMerge::Clashes { chapters } => MainMergeReport {
+                message: format!(
+                    "{} changed here and on main, so nothing was merged. Merge this phone's \
+                     branch on the desktop first; then bring main in again.",
+                    chapters.join(", ")
+                ),
+                reload: false,
+                unsent: false,
+                clashes: chapters,
             },
         })
     }

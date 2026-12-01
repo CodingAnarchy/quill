@@ -115,6 +115,14 @@ struct ProjectToolbar: ToolbarContent {
                     }
                 }
             }
+            if store.deviceBranches && store.mainWaiting > 0 && !store.pulling {
+                // Main has edits this phone's branch doesn't (#1364).
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Bring In Main", systemImage: "arrow.down.to.line") {
+                        Task { await app.bringInMain() }
+                    }
+                }
+            }
         }
     }
 }
