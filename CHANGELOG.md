@@ -26,6 +26,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A book can keep the iPhone's edits on the phone's own branch until you merge
+  them, for writing different things on the phone and the laptop. Set
+  `[quill.sync] device_branches = true` in `book.toml`. The phone's Sync sends
+  its branch, named for the phone in Settings; the desktop's Sync lists it in
+  Drafts and says when it has edits main doesn't, and you merge it there. The
+  phone brings main's edits in with **Bring In Main**, which waits for the
+  desktop's merge when a chapter changed on both (#1364).
 - On a local model, the passes that connect things across chapters now reason
   before they answer: timeline and continuity, plot threads, foreshadowing, and
   asking a question about the manuscript. The status bar shows `⟳ local ·
