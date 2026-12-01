@@ -146,6 +146,23 @@ pub fn load_section<T: DeserializeOwned + Default>(section: &str) -> T {
         .map_or_else(T::default, |value| value.try_into().unwrap_or_default())
 }
 
+/// Read one section from the `[quill]` table of the `book.toml` in `root`
+/// alone, with no global layer, for a setting that belongs to the book itself
+/// and must read the same on every device that opens it (#1364). Unlike
+/// [`load_section`], this needs no project registered, so the phone can read
+/// it for whichever book it syncs. Best-effort: anything missing or malformed
+/// yields `T::default()`.
+pub fn project_section<T: DeserializeOwned + Default>(root: &Path, section: &str) -> T {
+    let quill = |mut table: toml::Table| match table.remove("quill") {
+        Some(toml::Value::Table(t)) => Some(t),
+        _ => None,
+    };
+    parsed(&root.join("book.toml"), true, quill)
+        .and_then(|mut table| table.remove(section))
+        .and_then(|value| value.try_into().ok())
+        .unwrap_or_default()
+}
+
 /// A warning if the global `config.toml` is present but malformed (#1100), naming
 /// the file and the TOML parse error so the author can fix it — rather than the
 /// per-section loaders silently swallowing the failure and falling back to

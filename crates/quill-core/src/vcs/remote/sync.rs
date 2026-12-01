@@ -211,39 +211,66 @@ pub(super) fn sync_fetched(root: &Path) -> Result<(SyncOutcome, git2::Oid), Stri
     };
     // After FETCH_HEAD has been read: this second fetch replaces it.
     let adopted = adopt_phone_drafts(&repo, &mut remote);
-    if !adopted.is_empty() {
-        let names: Vec<String> = adopted
+    let quoted = |names: &[String]| {
+        names
             .iter()
             .map(|d| format!("\u{201c}{d}\u{201d}"))
-            .collect();
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    if !adopted.parked.is_empty() {
         let _ = write!(
             outcome.summary,
             " The phone parked edits that conflicted on {} {} — merge from Drafts.",
-            if adopted.len() == 1 {
+            if adopted.parked.len() == 1 {
                 "draft"
             } else {
                 "drafts"
             },
-            names.join(", ")
+            quoted(&adopted.parked)
+        );
+    }
+    if !adopted.waiting.is_empty() {
+        let _ = write!(
+            outcome.summary,
+            " {} {} edits {branch} doesn't; merge from Drafts when you're ready.",
+            quoted(&adopted.waiting),
+            if adopted.waiting.len() == 1 {
+                "has"
+            } else {
+                "have"
+            },
         );
     }
     Ok((outcome, fetched.id()))
 }
 
-/// Bring the drafts the phone parked its conflicting work on (#1233) into this
-/// copy's drafts list: fetch `origin`'s `phone/*` branches and create a local
-/// draft for each one not already here, so the desktop can merge it with the
-/// conflict resolver (#963). Best-effort, since a failure here mustn't fail
-/// the sync that already landed. An existing local draft is never moved.
-/// Returns the drafts it created.
-fn adopt_phone_drafts(repo: &git2::Repository, remote: &mut git2::Remote) -> Vec<String> {
+/// What [`adopt_phone_drafts`] brought into this copy's drafts list.
+#[derive(Default)]
+struct Adopted {
+    /// Dated drafts a phone parked a clash on (#1233), new here.
+    parked: Vec<String>,
+    /// Device branches (#1364), new here or moved on, with work the current
+    /// branch doesn't have.
+    waiting: Vec<String>,
+}
+
+/// Bring the phones' branches into this copy's drafts list: fetch `origin`'s
+/// `phone/*` branches, create a local draft for each one not already here, and
+/// move an existing one forward to the remote's when that drops nothing. That
+/// covers the dated drafts a phone parks a clash on (#1233), which never move
+/// once pushed, and the long-lived branch each device writes on (#1364). The
+/// desktop merges either with the conflict resolver (#963). Best-effort, since
+/// a failure here mustn't fail the sync that already landed. The branch
+/// checked out here is never moved.
+fn adopt_phone_drafts(repo: &git2::Repository, remote: &mut git2::Remote) -> Adopted {
     let mut cbs = git2::RemoteCallbacks::new();
     cbs.credentials(credentials_for(Some(repo)));
     let mut opts = git2::FetchOptions::new();
     opts.remote_callbacks(cbs);
     let spec =
         format!("+refs/heads/{PHONE_DRAFT_PREFIX}*:refs/remotes/origin/{PHONE_DRAFT_PREFIX}*");
-    let mut adopted = Vec::new();
+    let mut adopted = Adopted::default();
     if remote.fetch(&[&spec], Some(&mut opts), None).is_err() {
         return adopted;
     }
@@ -251,18 +278,62 @@ fn adopt_phone_drafts(repo: &git2::Repository, remote: &mut git2::Remote) -> Vec
     else {
         return adopted;
     };
+    let current = current_branch(repo).ok();
+    let head = repo.head().ok().and_then(|h| h.target());
+    // Work on `tip` the current branch doesn't have yet.
+    let unmerged = |tip: git2::Oid| {
+        head.is_some_and(|h| h != tip && !repo.graph_descendant_of(h, tip).unwrap_or(false))
+    };
     for reference in refs.flatten() {
         let (Some(full), Ok(commit)) = (reference.name(), reference.peel_to_commit()) else {
             continue;
         };
         let name = full.trim_start_matches("refs/remotes/origin/");
-        if repo.find_branch(name, git2::BranchType::Local).is_err()
-            && repo.branch(name, &commit, false).is_ok()
-        {
-            adopted.push(name.to_string());
+        let tip = commit.id();
+        // New here: create it. Already here: move it forward, unless it's
+        // checked out or the move would drop a commit.
+        let changed = repo.find_branch(name, git2::BranchType::Local).map_or_else(
+            |_| repo.branch(name, &commit, false).is_ok(),
+            |local| {
+                let here = local.get().target();
+                current.as_deref() != Some(name)
+                    && here.is_some_and(|here| {
+                        here != tip && repo.graph_descendant_of(tip, here).unwrap_or(false)
+                    })
+                    && repo
+                        .reference(
+                            &format!("refs/heads/{name}"),
+                            tip,
+                            true,
+                            "sync: follow the device's branch",
+                        )
+                        .is_ok()
+            },
+        );
+        if !changed {
+            continue;
+        }
+        if is_dated_draft(name) {
+            adopted.parked.push(name.to_string());
+        } else if unmerged(tip) {
+            adopted.waiting.push(name.to_string());
         }
     }
     adopted
+}
+
+/// Whether `name` is a dated draft a phone parked a clash on
+/// (`phone/2026-10-26`, `phone/2026-10-26-2`), not a device's own branch.
+fn is_dated_draft(name: &str) -> bool {
+    let day = name.trim_start_matches(PHONE_DRAFT_PREFIX).as_bytes();
+    day.len() >= 10
+        && day[..10].iter().enumerate().all(|(i, b)| {
+            if i == 4 || i == 7 {
+                *b == b'-'
+            } else {
+                b.is_ascii_digit()
+            }
+        })
 }
 
 /// Advance the branch ref and working tree to the fetched commit — the shared

@@ -33,6 +33,7 @@ pub use remote::{
     clone, finalize_sync, folder_name, pull, push, remote_url, set_remote, set_token, sync,
     sync_or_divert, ChapterConflict, DeviceSync, RemoteError, RemoteErrorKind, PHONE_DRAFT_PREFIX,
 };
+pub use remote::{device_branch, device_sync, merge_main, DeviceBranchSync, MainMerge};
 
 // `diff_file` is the commit-to-commit diff primitive the UI doesn't wire yet —
 // reached by name only from the tests, so re-export it there.

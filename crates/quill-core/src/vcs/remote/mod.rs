@@ -22,6 +22,7 @@
 //! `super::remote::…` (and the flat `crate::vcs::…` surface) see one facade.
 
 mod clone;
+mod device;
 mod divert;
 mod error;
 pub(in crate::vcs) mod merge;
@@ -35,6 +36,7 @@ use std::path::Path;
 use super::local::{is_dirty, signature};
 
 pub use clone::{clone, folder_name};
+pub use device::{device_branch, device_sync, merge_main, DeviceBranchSync, MainMerge};
 pub use divert::{sync_or_divert, DeviceSync, PHONE_DRAFT_PREFIX};
 pub use error::{RemoteError, RemoteErrorKind};
 pub use sync::{finalize_sync, sync, ChapterConflict};
