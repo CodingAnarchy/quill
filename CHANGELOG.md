@@ -19,6 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   remote's, as the iPhone app's sync always has, so writing on both a laptop and
   a phone needs only Sync on each. Finishing a conflict resolution sends the
   merge too. Push is still there for a one-way backup.
+- When a phone sync finds a chapter changed on both sides, the phone now keeps
+  your edits to every other chapter and sends them, instead of setting all of
+  them aside. Only the chapters that clashed go to the draft for the desktop to
+  merge, and the message names them.
 
 ### Added
 

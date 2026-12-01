@@ -59,9 +59,10 @@ impl QuillProject {
     /// Sync with the remote (#1233): commit this phone's edits (as
     /// `commit_message`, which names the device), merge the remote's, and
     /// push. When a chapter changed on both sides, this phone's work goes to a
-    /// `phone/<date>` draft for the desktop to merge, and the phone takes the
-    /// remote's version. The project is reopened after, so cached counts are
-    /// current. The caller saves any open chapter first.
+    /// `phone/<date>` draft for the desktop to merge; the phone keeps its other
+    /// edits and shows the remote's version of the contested chapters. The
+    /// project is reopened after, so cached counts are current. The caller
+    /// saves any open chapter first.
     pub fn sync(self: Arc<Self>, commit_message: &str) -> Result<SyncReport, QuillError> {
         let root = self.lock().get()?.root.clone();
         let outcome = vcs::sync_or_divert(&root, commit_message)
@@ -78,15 +79,16 @@ impl QuillProject {
                 reload,
                 unsent,
             },
-            vcs::DeviceSync::Diverted { draft } => SyncReport {
-                message: format!(
-                    "This phone and the remote both changed the same chapter, so your edits \
-                     were saved on the draft \u{201c}{draft}\u{201d}. Merge it on the desktop; \
-                     this phone now has the remote's version."
-                ),
+            vcs::DeviceSync::Diverted {
+                draft,
+                conflicts,
+                kept,
+                unsent,
+            } => SyncReport {
+                message: diverted_message(&draft, &conflicts, &kept),
                 draft: Some(draft),
                 reload: true,
-                unsent: false,
+                unsent,
             },
         })
     }
@@ -108,3 +110,17 @@ impl QuillProject {
 
 #[cfg(test)]
 mod tests;
+
+/// What to tell the author when some chapters conflicted: which ones, where
+/// their versions went, and that the rest of their edits stayed.
+fn diverted_message(draft: &str, conflicts: &[String], kept: &[String]) -> String {
+    let mut message = format!(
+        "{} changed here and on the remote. Your version is saved on the draft \
+         \u{201c}{draft}\u{201d} for the desktop to merge; this phone shows the remote's for now.",
+        conflicts.join(", ")
+    );
+    if !kept.is_empty() {
+        message.push_str(" Your other edits stay here.");
+    }
+    message
+}

@@ -399,8 +399,10 @@ The phone never asks you to resolve a conflict on its small screen:
 - **Different chapters changed** on each side: they merge on their own, and
   both devices end up with both edits.
 - **The same chapter changed** on both sides: the phone pushes its work to a
-  draft named for the day (`phone/2026-10-26`, then `phone/2026-10-26-2`), tells
-  you so, and takes the remote's version. The next desktop sync adds that draft
+  draft named for the day (`phone/2026-10-26`, then `phone/2026-10-26-2`) and
+  tells you which chapters clashed. It keeps your edits to every other chapter,
+  sends those to the remote, and shows the remote's version of just the
+  chapters that clashed, so you can keep writing. The next desktop sync adds that draft
   to the desktop's Drafts list and says so. Merging it there opens the usual
   conflict resolver. The desktop's next sync sends the merge, and the phone's
   next sync brings in the merged text.
