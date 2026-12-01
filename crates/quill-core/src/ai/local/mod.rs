@@ -114,6 +114,28 @@ const PREFILL_CHUNK: usize = 128;
 /// away: a sliver of thinking cut off mid-thought helps nothing.
 const MIN_THINK_TOKENS: u32 = 128;
 
+/// How much of the window a reasoning request keeps for its answer when it
+/// works out how long it may think. Requests allow up to 8,192 answer tokens,
+/// but a pass's JSON answer runs 250 to 1,100 (#1360). Holding back the whole
+/// 8,192 left 14B on a 24 GB Mac no room to think over six chapters, so it
+/// silently answered straight away; the answer is still capped by what's left
+/// once the thinking ends.
+const ANSWER_RESERVE: u32 = 2048;
+
+/// The answer room [`think_budget`] holds back for a request allowing
+/// `max_tokens`.
+fn answer_reserve(max_tokens: u32) -> u32 {
+    max_tokens.min(ANSWER_RESERVE)
+}
+
+/// How many answer tokens fit once the prompt and any thinking fill the window
+/// to `pos`: the request's `max_tokens`, or less when the model's `ceiling`
+/// (window or GPU memory) is nearer.
+fn answer_limit(max_tokens: u32, ceiling: u32, pos: usize) -> u32 {
+    let room = u64::from(ceiling).saturating_sub(pos as u64);
+    u64::from(max_tokens).min(room) as u32
+}
+
 /// Qwen3's recommended sampling for thinking mode (temperature 0.6, top-k 20,
 /// top-p 0.95), from its model card.
 const THINK_SAMPLING: Sampling = Sampling::TopKThenTopP {
@@ -280,7 +302,7 @@ impl LocalBackend {
                 let budget = think_budget(
                     self.reasoning_budget.load(Ordering::Relaxed),
                     ids.len(),
-                    req.max_tokens,
+                    answer_reserve(req.max_tokens),
                     close.len(),
                     self.context_ceiling,
                 );
@@ -420,7 +442,8 @@ impl Backend for LocalBackend {
 
         let mut generated: Vec<u32> = Vec::new();
         let mut repetition = Repetition::default();
-        for _ in 0..req.max_tokens {
+        let limit = answer_limit(req.max_tokens, self.context_ceiling, pos);
+        for _ in 0..limit {
             let next = match &mut constraint {
                 Some(c) => match self.pick_constrained(c, &logits, &generated)? {
                     Some(id) => id,
@@ -446,6 +469,20 @@ impl Backend for LocalBackend {
             }
             logits = self.step(&mut model, &[next], pos)?;
             pos += 1;
+        }
+        // The answer stopped at the edge of what the model can hold, not at its
+        // own limit, and isn't finished: say so rather than return half of it.
+        if limit < req.max_tokens
+            && generated.len() as u32 >= limit
+            && constraint.as_ref().is_some_and(|c| !c.is_complete())
+        {
+            return Err(AiError::ModelNonCompliance(format!(
+                "the on-device model ran out of room for its answer after {} tokens (it \
+                 holds about {} on this computer). Lower Settings > Local AI reasoning, \
+                 narrow the pass's scope, or use Claude.",
+                generated.len(),
+                self.context_ceiling
+            )));
         }
 
         let text = match &constraint {

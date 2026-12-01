@@ -42,7 +42,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   never the reasoning. Quick requests (commit messages, the thesaurus, name
   lookups, the assistant's choice of tool) still answer straight away (#1355).
   Settings > Local AI reasoning sets how long they may think: off, a number of
-  tokens (1,024 by default), or unlimited (`[ai] local_reasoning_tokens`).
+  tokens (4,096 by default), or unlimited (`[ai] local_reasoning_tokens`). In
+  testing, 8B and 14B only caught a planted contradiction after about 2,500 to
+  3,000 tokens of thinking, so the default leaves room for that. Over three to
+  six chapters, 14B on a 24 GB Mac thinks too, instead of quietly answering
+  straight away because room was held back for a far longer answer than any
+  pass writes.
 
 ### Fixed
 
