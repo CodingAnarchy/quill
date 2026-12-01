@@ -122,8 +122,13 @@ fi
 
 mkdir -p "$BIN_DIR"
 dest="$BIN_DIR/quill"
-cp -f "target/release/quill" "$dest"   # -f so a re-run upgrades in place
-chmod +x "$dest"
+# Copy beside the old binary, then rename over it. Overwriting a signed binary
+# in place can get the new one killed at launch on macOS (exit 137), as
+# upgrading 1.4.1 to 1.5.0 did; Apple's advice is to replace the file instead.
+tmp="$dest.new.$$"
+cp "target/release/quill" "$tmp"
+chmod +x "$tmp"
+mv -f "$tmp" "$dest"
 echo "Installed quill → $dest"
 
 # --- PATH check ------------------------------------------------------------
