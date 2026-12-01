@@ -15,7 +15,9 @@ use std::path::Path;
 use super::super::local::signature;
 use super::merge::{adopt, blob_text, collect_blobs, index_from_tree, stage_blob};
 use super::origin::{fetch_spec, origin};
-use super::{classify, credentials_for, current_branch, DIRTY_PULL, PHONE_DRAFT_PREFIX};
+use super::{
+    classify, credentials_for, current_branch, push_branch, DIRTY_PULL, PHONE_DRAFT_PREFIX,
+};
 use crate::vcs::local::is_dirty;
 
 /// One chapter changed on both machines since the shared ancestor — a per-chapter
@@ -84,8 +86,77 @@ pub struct SyncOutcome {
 ///
 /// Like [`pull`](super::pull), sync refuses up front when the working tree is dirty
 /// (#639), so an uncommitted edit can never be overwritten by the merge checkout.
+///
+/// When the reconciliation lands (no conflicts), sync then sends this copy's
+/// work to the remote, as the phone's sync does (#1233): a device that syncs
+/// hands its edits over in the same step, so the other device sees them on its
+/// next sync. A failed send doesn't fail the sync, since the merge already
+/// landed and the editor must reload it; the summary says the work wasn't sent.
 pub fn sync(root: &Path) -> Result<SyncOutcome, String> {
-    sync_fetched(root).map(|(outcome, _)| outcome)
+    let (mut outcome, fetched) = sync_fetched(root)?;
+    if outcome.conflicts.is_empty() {
+        let repo = open_repo(root)?;
+        let sent = send(&repo, fetched);
+        outcome.summary = sent.describe(&outcome.summary);
+    }
+    Ok(outcome)
+}
+
+/// The summary of a sync that found nothing to bring in.
+const UP_TO_DATE: &str = "Already in sync with the remote.";
+
+/// What sending this copy's work to the remote did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Sending {
+    /// The remote already had every commit here.
+    Nothing,
+    /// This copy's commits went out.
+    Sent,
+    /// They didn't go out, for this reason; they stay committed here.
+    Failed(String),
+}
+
+impl Sending {
+    /// `summary` (what the sync brought in) with what the send did added.
+    fn describe(&self, summary: &str) -> String {
+        match self {
+            Self::Nothing => summary.to_string(),
+            Self::Sent => summary.strip_prefix(UP_TO_DATE).map_or_else(
+                || format!("{summary} Sent your edits to the remote."),
+                |rest| format!("Sent your edits to the remote.{rest}"),
+            ),
+            Self::Failed(why) => format!(
+                "{summary} Your edits are saved here but weren't sent ({why}); they go \
+                 out on the next sync."
+            ),
+        }
+    }
+}
+
+/// Push the current branch when it has commits the remote's `fetched` doesn't
+/// (#1233). Shared by the desktop's sync, its conflict resolution, and the
+/// phone's sync, so a sync sends its work the same way on every device.
+pub(super) fn send(repo: &git2::Repository, fetched: git2::Oid) -> Sending {
+    let ahead = || -> Result<(String, usize), String> {
+        let branch = current_branch(repo)?;
+        let head = repo
+            .head()
+            .and_then(|h| h.peel_to_commit())
+            .map_err(|e| e.to_string())?
+            .id();
+        let (ahead, _) = repo
+            .graph_ahead_behind(head, fetched)
+            .map_err(|e| e.to_string())?;
+        Ok((branch, ahead))
+    };
+    match ahead() {
+        Ok((_, 0)) => Sending::Nothing,
+        Ok((branch, _)) => match push_branch(repo, &branch) {
+            Ok(()) => Sending::Sent,
+            Err(e) => Sending::Failed(e),
+        },
+        Err(e) => Sending::Failed(e),
+    }
 }
 
 /// [`sync`], also returning the remote commit it fetched, which the phone's
@@ -122,7 +193,7 @@ pub(super) fn sync_fetched(root: &Path) -> Result<(SyncOutcome, git2::Oid), Stri
 
     let mut outcome = if analysis.is_up_to_date() {
         SyncOutcome {
-            summary: "Already in sync with the remote.".to_string(),
+            summary: UP_TO_DATE.to_string(),
             merged: Vec::new(),
             conflicts: Vec::new(),
             reload: false,
@@ -140,39 +211,66 @@ pub(super) fn sync_fetched(root: &Path) -> Result<(SyncOutcome, git2::Oid), Stri
     };
     // After FETCH_HEAD has been read: this second fetch replaces it.
     let adopted = adopt_phone_drafts(&repo, &mut remote);
-    if !adopted.is_empty() {
-        let names: Vec<String> = adopted
+    let quoted = |names: &[String]| {
+        names
             .iter()
             .map(|d| format!("\u{201c}{d}\u{201d}"))
-            .collect();
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    if !adopted.parked.is_empty() {
         let _ = write!(
             outcome.summary,
             " The phone parked edits that conflicted on {} {} — merge from Drafts.",
-            if adopted.len() == 1 {
+            if adopted.parked.len() == 1 {
                 "draft"
             } else {
                 "drafts"
             },
-            names.join(", ")
+            quoted(&adopted.parked)
+        );
+    }
+    if !adopted.waiting.is_empty() {
+        let _ = write!(
+            outcome.summary,
+            " {} {} edits {branch} doesn't; merge from Drafts when you're ready.",
+            quoted(&adopted.waiting),
+            if adopted.waiting.len() == 1 {
+                "has"
+            } else {
+                "have"
+            },
         );
     }
     Ok((outcome, fetched.id()))
 }
 
-/// Bring the drafts the phone parked its conflicting work on (#1233) into this
-/// copy's drafts list: fetch `origin`'s `phone/*` branches and create a local
-/// draft for each one not already here, so the desktop can merge it with the
-/// conflict resolver (#963). Best-effort, since a failure here mustn't fail
-/// the sync that already landed. An existing local draft is never moved.
-/// Returns the drafts it created.
-fn adopt_phone_drafts(repo: &git2::Repository, remote: &mut git2::Remote) -> Vec<String> {
+/// What [`adopt_phone_drafts`] brought into this copy's drafts list.
+#[derive(Default)]
+struct Adopted {
+    /// Dated drafts a phone parked a clash on (#1233), new here.
+    parked: Vec<String>,
+    /// Device branches (#1364), new here or moved on, with work the current
+    /// branch doesn't have.
+    waiting: Vec<String>,
+}
+
+/// Bring the phones' branches into this copy's drafts list: fetch `origin`'s
+/// `phone/*` branches, create a local draft for each one not already here, and
+/// move an existing one forward to the remote's when that drops nothing. That
+/// covers the dated drafts a phone parks a clash on (#1233), which never move
+/// once pushed, and the long-lived branch each device writes on (#1364). The
+/// desktop merges either with the conflict resolver (#963). Best-effort, since
+/// a failure here mustn't fail the sync that already landed. The branch
+/// checked out here is never moved.
+fn adopt_phone_drafts(repo: &git2::Repository, remote: &mut git2::Remote) -> Adopted {
     let mut cbs = git2::RemoteCallbacks::new();
     cbs.credentials(credentials_for(Some(repo)));
     let mut opts = git2::FetchOptions::new();
     opts.remote_callbacks(cbs);
     let spec =
         format!("+refs/heads/{PHONE_DRAFT_PREFIX}*:refs/remotes/origin/{PHONE_DRAFT_PREFIX}*");
-    let mut adopted = Vec::new();
+    let mut adopted = Adopted::default();
     if remote.fetch(&[&spec], Some(&mut opts), None).is_err() {
         return adopted;
     }
@@ -180,18 +278,62 @@ fn adopt_phone_drafts(repo: &git2::Repository, remote: &mut git2::Remote) -> Vec
     else {
         return adopted;
     };
+    let current = current_branch(repo).ok();
+    let head = repo.head().ok().and_then(|h| h.target());
+    // Work on `tip` the current branch doesn't have yet.
+    let unmerged = |tip: git2::Oid| {
+        head.is_some_and(|h| h != tip && !repo.graph_descendant_of(h, tip).unwrap_or(false))
+    };
     for reference in refs.flatten() {
         let (Some(full), Ok(commit)) = (reference.name(), reference.peel_to_commit()) else {
             continue;
         };
         let name = full.trim_start_matches("refs/remotes/origin/");
-        if repo.find_branch(name, git2::BranchType::Local).is_err()
-            && repo.branch(name, &commit, false).is_ok()
-        {
-            adopted.push(name.to_string());
+        let tip = commit.id();
+        // New here: create it. Already here: move it forward, unless it's
+        // checked out or the move would drop a commit.
+        let changed = repo.find_branch(name, git2::BranchType::Local).map_or_else(
+            |_| repo.branch(name, &commit, false).is_ok(),
+            |local| {
+                let here = local.get().target();
+                current.as_deref() != Some(name)
+                    && here.is_some_and(|here| {
+                        here != tip && repo.graph_descendant_of(tip, here).unwrap_or(false)
+                    })
+                    && repo
+                        .reference(
+                            &format!("refs/heads/{name}"),
+                            tip,
+                            true,
+                            "sync: follow the device's branch",
+                        )
+                        .is_ok()
+            },
+        );
+        if !changed {
+            continue;
+        }
+        if is_dated_draft(name) {
+            adopted.parked.push(name.to_string());
+        } else if unmerged(tip) {
+            adopted.waiting.push(name.to_string());
         }
     }
     adopted
+}
+
+/// Whether `name` is a dated draft a phone parked a clash on
+/// (`phone/2026-10-26`, `phone/2026-10-26-2`), not a device's own branch.
+fn is_dated_draft(name: &str) -> bool {
+    let day = name.trim_start_matches(PHONE_DRAFT_PREFIX).as_bytes();
+    day.len() >= 10
+        && day[..10].iter().enumerate().all(|(i, b)| {
+            if i == 4 || i == 7 {
+                *b == b'-'
+            } else {
+                b.is_ascii_digit()
+            }
+        })
 }
 
 /// Advance the branch ref and working tree to the fetched commit — the shared
@@ -542,8 +684,10 @@ pub fn finalize_sync(
     repo.checkout_head(Some(git2::build::CheckoutBuilder::new().force()))
         .map_err(|e| e.to_string())?;
 
-    Ok(format!(
+    // Send the resolution, as a sync does, so the other device gets it.
+    let resolved = format!(
         "Resolved {} conflicting chapter(s) and completed the sync.",
         resolutions.len()
-    ))
+    );
+    Ok(send(&repo, theirs.id()).describe(&resolved))
 }

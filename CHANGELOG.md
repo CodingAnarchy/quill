@@ -15,9 +15,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   holds about 30,000 tokens, and 14B can run a three-chapter pass that used to
   run out of memory. Quill builds with a fix to the candle library's Qwen3 on
   Metal until a candle release includes it (#1358).
+- Sync on the desktop now sends your work to the remote once it has merged the
+  remote's, as the iPhone app's sync always has, so writing on both a laptop and
+  a phone needs only Sync on each. Finishing a conflict resolution sends the
+  merge too. Push is still there for a one-way backup.
+- When a phone sync finds a chapter changed on both sides, the phone now keeps
+  your edits to every other chapter and sends them, instead of setting all of
+  them aside. Only the chapters that clashed go to the draft for the desktop to
+  merge, and the message names them.
 
 ### Added
 
+- A book can keep the iPhone's edits on the phone's own branch until you merge
+  them, for writing different things on the phone and the laptop. Turn on
+  Settings > iPhone edits on their own branch for the book (it's saved in
+  `book.toml` as `[quill.sync] device_branches`). The phone's Sync sends
+  its branch, named for the phone in Settings; the desktop's Sync lists it in
+  Drafts, marked "edits to merge" while it has edits main doesn't, and you
+  merge it there. The
+  phone brings main's edits in with **Bring In Main**, which waits for the
+  desktop's merge when a chapter changed on both (#1364).
 - On a local model, the passes that connect things across chapters now reason
   before they answer: timeline and continuity, plot threads, foreshadowing, and
   asking a question about the manuscript. The status bar shows `⟳ local ·
@@ -29,6 +46,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A phone sync that brought in the remote's edits but couldn't send its own (the
+  desktop pushed in between) no longer reports a failure and leaves the open
+  chapter showing the old text, where the next save could overwrite what came
+  in. The chapter reloads, the status line says the edits weren't sent, and the
+  next sync sends them.
 - A local AI pass over a chapter or more no longer runs out of GPU memory on a
   Mac as it reads the text. Quill now feeds the text to the model in small
   pieces. A pass too big for the memory the model has is refused up front,
@@ -45,6 +67,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with a fix until a candle release includes it. The local model is also shown
   the shape its answer should take, and a pass that still starts repeating
   itself stops early with a clear message instead of running on (#1360).
+- Re-running `install.sh` to upgrade on a Mac no longer leaves a `quill` that
+  is killed as soon as it starts. The script now swaps in a new file instead
+  of overwriting the old binary in place.
 - "Configure by description" can now turn AI commit messages on or off. It
   offered the setting but then rejected it as unknown.
 

@@ -64,10 +64,13 @@ impl App {
             }
         };
         let selected = drafts.iter().position(|d| *d == current).unwrap_or(0);
+        // Only marks a row, so a failed read just leaves the marks off.
+        let unmerged = crate::vcs::unmerged_drafts(&self.project.root).unwrap_or_default();
         self.mode = Mode::Drafts(Box::new(DraftsMenu {
             drafts,
             current,
             selected,
+            unmerged,
         }));
     }
 

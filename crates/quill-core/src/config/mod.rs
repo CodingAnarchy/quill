@@ -47,12 +47,12 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 pub use ai::{AiConfig, BackendKind, ImageBackendKind, ImageConfig, Policy, ReasoningBudget};
-pub use load::{forget_parsed, global_config_warning, load_section, LoadSession};
+pub use load::{forget_parsed, global_config_warning, load_section, project_section, LoadSession};
 pub use splice::{add_workflow, remove_value, set_values};
 pub use splice::{set_value, strip_value};
 pub use types::{
     load_snippets, AuthorConfig, BackupConfig, EditorConfig, EditorFlags, GeneralConfig,
-    HistoryConfig, ProjectsConfig, Snippet,
+    HistoryConfig, ProjectsConfig, Snippet, SyncConfig,
 };
 pub use types::{theme_color_overrides, theme_name};
 

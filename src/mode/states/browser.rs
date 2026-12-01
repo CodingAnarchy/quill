@@ -134,4 +134,7 @@ pub struct DraftsMenu {
     pub(crate) current: String,
     /// The selected row (index into `drafts`).
     pub(crate) selected: usize,
+    /// The drafts with work the current one doesn't have (#1364). A phone's
+    /// branch among them is marked as waiting to be merged.
+    pub(crate) unmerged: Vec<String>,
 }

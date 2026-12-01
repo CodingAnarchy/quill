@@ -158,8 +158,24 @@ so the merge can never overwrite unsaved edits. A sync that lands in the
 background while you're mid-rename or in another menu waits until you're back in
 the editor before surfacing any conflicts, rather than interrupting you.
 
+When the merge lands, Sync sends your work to the remote in the same step, so
+the other machine picks it up on its next sync without a separate Push. That's
+how the iPhone app's sync works too: on either device, Sync brings the other
+side's edits in and sends yours out. If the send fails (the other machine
+pushed in between, or the network dropped), the merge still lands, the status
+bar says your edits weren't sent, and the next sync sends them.
+
 The result is one shared history both machines can push and pull, with each
 side's edits preserved.
+
+To keep the iPhone's edits apart until you merge them, turn on **Settings >
+iPhone edits on their own branch** for the book (it sets `[quill.sync]
+device_branches = true` in `book.toml`), then commit and sync. The phone then
+writes on its own branch (`phone/<its name>`), and your Sync keeps that branch
+current in Drafts, marked "edits to merge" while it has edits your branch
+doesn't. Merge it from
+Drafts as you would any draft. The phone brings your edits in the same way, when
+you ask it to. See "A branch per device" in [ios.md](ios.md).
 
 ## Resolving a conflict
 
@@ -181,7 +197,8 @@ the two versions and choose:
 In the hand-merge buffer, edit the text to what you want, delete the markers, and
 press **`Ctrl-S`** to accept it (`Esc` backs out to the choice). Once you've
 resolved every conflicting chapter, Quill lands them all as one merge commit, with
-both histories reachable. If anything fails partway, nothing is half-applied — the
+both histories reachable, and a sync's resolution is sent to the remote right
+away. If anything fails partway, nothing is half-applied — the
 safety milestone and both original versions survive, and re-running the sync
 re-detects the same conflicts to try again.
 

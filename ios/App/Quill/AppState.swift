@@ -153,15 +153,37 @@ final class AppState {
         save()
         library.useToken(for: store.remote)
         do {
-            guard let report = try await store.sync(commitMessage: "Edits on iPhone") else { return }
+            let device = DeviceName.current
+            guard let report = try await store.sync(commitMessage: "Edits on \(device)", device: device)
+            else { return }
             if report.reload { reopenChapter() }
-            syncStatus = "Synced at \(Date.now.formatted(date: .omitted, time: .shortened))"
+            if report.unsent {
+                // What came in is here, but this phone's edits didn't go out.
+                syncStatus = "Not sent: \(report.message)"
+            } else {
+                syncStatus = "Synced at \(Date.now.formatted(date: .omitted, time: .shortened))"
+            }
             if report.draft != nil || trigger == .manual {
                 notice = report.message
             }
         } catch {
             syncStatus = "Not synced: \(describe(error))"
             if trigger == .manual { notice = describe(error) }
+        }
+    }
+
+    /// Bring main's edits into this phone's branch (#1364), when the author
+    /// asks. The open chapter is saved first and reopened after.
+    func bringInMain() async {
+        guard store.remote != nil else { return }
+        save()
+        library.useToken(for: store.remote)
+        do {
+            guard let report = try await store.mergeMain() else { return }
+            if report.reload { reopenChapter() }
+            notice = report.message
+        } catch {
+            notice = describe(error)
         }
     }
 

@@ -29,7 +29,7 @@ pub use auto::{
 
 pub use drafts::{
     checkout_branch, create_branch, current_branch, finalize_branch_merge, list_branches,
-    merge_branch, MergeOutcome,
+    merge_branch, unmerged_drafts, MergeOutcome,
 };
 pub use history::{
     create_tag, diff, diff_file_to_worktree, diff_tree_to_worktree, list_tags, log, restore,

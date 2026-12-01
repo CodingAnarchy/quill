@@ -85,7 +85,9 @@ fn sync_sends_phone_edits_and_reports_a_diversion() {
     let session = Arc::clone(&project).edit_chapter(1).unwrap();
     session.apply_edit(0, 6, "Third");
     session.save().unwrap();
-    let report = Arc::clone(&project).sync("Edits on iPhone").unwrap();
+    let report = Arc::clone(&project)
+        .sync("Edits on iPhone", "iPhone")
+        .unwrap();
     assert_eq!(report.draft, None);
     assert!(
         report.message.contains("sent your edits"),
@@ -102,12 +104,66 @@ fn sync_sends_phone_edits_and_reports_a_diversion() {
     let session = Arc::clone(&project).edit_chapter(0).unwrap();
     session.apply_edit(0, 5, "Phone");
     session.save().unwrap();
-    let report = Arc::clone(&project).sync("Edits on iPhone").unwrap();
+    let report = Arc::clone(&project)
+        .sync("Edits on iPhone", "iPhone")
+        .unwrap();
     let draft = report.draft.expect("diverted");
     assert!(report.message.contains(&draft), "{}", report.message);
     assert!(report.reload);
     assert_eq!(project.chapter_text(0).unwrap(), "Desk words.\n");
     assert_eq!(project.chapters().unwrap()[0].words, 2);
+
+    for d in [&remote, &desk, &phone_parent] {
+        fs::remove_dir_all(d).ok();
+    }
+}
+
+#[test]
+fn a_book_with_device_branches_syncs_the_phones_branch_and_merges_main_on_request() {
+    let (remote, desk) = remote_with_novel("device");
+    let manifest = fs::read_to_string(desk.join("book.toml")).unwrap();
+    fs::write(
+        desk.join("book.toml"),
+        format!("{manifest}\n[quill.sync]\ndevice_branches = true\n"),
+    )
+    .unwrap();
+    vcs::commit(&desk, "keep device branches").unwrap();
+    vcs::push(&desk).unwrap();
+    let phone_parent = scratch_dir("ffi-git", "device-phone");
+    let phone = phone_parent.join("book");
+    vcs::clone(remote.to_str().unwrap(), &phone).unwrap();
+    let project = QuillProject::open(&phone.to_string_lossy()).unwrap();
+    assert!(project.device_branches().unwrap());
+
+    // The phone's edit goes to its own branch, not main.
+    let session = Arc::clone(&project).edit_chapter(1).unwrap();
+    session.apply_edit(0, 6, "Third");
+    session.save().unwrap();
+    let report = Arc::clone(&project)
+        .sync("Edits on iPhone", "Matt's iPhone")
+        .unwrap();
+    assert_eq!(report.main_waiting, 0, "{report:?}");
+    assert_eq!(vcs::current_branch(&phone).unwrap(), "phone/matts-iphone");
+    vcs::sync(&desk).unwrap();
+    assert_eq!(
+        fs::read_to_string(desk.join("two.md")).unwrap(),
+        "Second.\n"
+    );
+
+    // The desk's edit to chapter one waits on main until the phone asks.
+    fs::write(desk.join("one.md"), "Desk words.\n").unwrap();
+    vcs::commit(&desk, "desk").unwrap();
+    vcs::sync(&desk).unwrap();
+    let report = Arc::clone(&project)
+        .sync("Edits on iPhone", "Matt's iPhone")
+        .unwrap();
+    assert_eq!(report.main_waiting, 1, "{report:?}");
+    assert_eq!(project.chapter_text(0).unwrap(), "First words.\n");
+
+    let merged = Arc::clone(&project).merge_main().unwrap();
+    assert!(merged.reload && merged.clashes.is_empty(), "{merged:?}");
+    assert_eq!(project.chapter_text(0).unwrap(), "Desk words.\n");
+    assert_eq!(project.chapter_text(1).unwrap(), "Third.\n");
 
     for d in [&remote, &desk, &phone_parent] {
         fs::remove_dir_all(d).ok();

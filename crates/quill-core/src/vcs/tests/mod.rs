@@ -11,6 +11,7 @@
 
 mod auto;
 mod clone;
+mod device;
 mod divert;
 mod drafts;
 mod history;
