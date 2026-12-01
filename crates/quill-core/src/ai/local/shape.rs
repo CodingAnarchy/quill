@@ -1,13 +1,13 @@
 //! The shape of a constrained answer, written into a local prompt (#1360).
 //!
 //! The decode loop only lets through tokens the schema allows, but the model
-//! can't see that. Without the answer's shape in front of it, Qwen3 writes the
-//! field names it guesses (`description` for `detail`, `type` for `kind`), the
-//! constraint forces others, and on a long answer it loses its place and loops.
-//! Raw JSON Schema didn't serve either: 8B read `"chapter":{"type":"string"},
-//! "story_order"` as a key and its value and wrote `"chapter": "story_order"`.
-//! So the prompt shows an outline of the answer itself, with a placeholder for
-//! each value: `{"chapter": "<text>", "story_order": <integer>}`.
+//! can't see that, and the pass prompts only say to answer "as specified".
+//! Without the answer's shape in front of it, a local model writes the field
+//! names it guesses (`description` for `detail`, `type` for `kind`) and the
+//! constraint has to force the real ones, a token at a time. So the prompt
+//! shows an outline of the answer, with a placeholder for each value:
+//! `{"chapter": "<text>", "story_order": <integer>}`. An outline rather than
+//! the raw JSON Schema, whose `"type"` keywords read like more fields.
 
 use serde_json::Value;
 
@@ -30,7 +30,9 @@ pub(super) fn outline(schema: &Value) -> String {
                 .map(|props| {
                     props
                         .iter()
-                        .map(|(key, value)| format!("{}: {}", Value::from(key.as_str()), outline(value)))
+                        .map(|(key, value)| {
+                            format!("{}: {}", Value::from(key.as_str()), outline(value))
+                        })
                         .collect::<Vec<_>>()
                         .join(", ")
                 })
@@ -38,7 +40,9 @@ pub(super) fn outline(schema: &Value) -> String {
             format!("{{{fields}}}")
         }
         Some("array") => {
-            let item = schema.get("items").map_or_else(|| "<value>".to_string(), outline);
+            let item = schema
+                .get("items")
+                .map_or_else(|| "<value>".to_string(), outline);
             format!("[{item}, …]")
         }
         Some("string") => "\"<text>\"".to_string(),
@@ -87,7 +91,10 @@ mod tests {
     #[test]
     fn the_continuity_answer_reads_as_its_own_shape() {
         let text = outline(&crate::ai::continuity::schema());
-        assert!(text.starts_with(r#"{"events": [{"chapter": "<text>""#), "{text}");
+        assert!(
+            text.starts_with(r#"{"events": [{"chapter": "<text>""#),
+            "{text}"
+        );
         assert!(text.contains(r#""chapters": ["<text>", …]"#), "{text}");
         assert!(!text.contains("\"type\""), "no schema keywords: {text}");
     }

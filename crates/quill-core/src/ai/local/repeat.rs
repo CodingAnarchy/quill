@@ -1,10 +1,13 @@
 //! Telling when a local answer has stopped saying anything new (#1360).
 //!
-//! On a long pass a local model can fall into a loop: Qwen3 8B, over six
-//! chapters, wrote its first timeline event again and again and then a run of
-//! `1`s until it had used its whole answer budget, ten minutes of output that
-//! didn't parse. [`Repetition`] watches the answer as it's decoded. It counts how
-//! many of the last [`WINDOW`] tokens finish an [`NGRAM`]-token sequence the
+//! A local model that loses its place can fall into a loop: it writes the same
+//! entry again and again, or a run of junk, until it has used its whole answer
+//! budget, minutes of output that don't parse. The worst of these traced to a
+//! bug in candle's Qwen3 (RoPE positions built in f16, so past 2048 tokens
+//! neighbouring positions ran together), fixed in the candle Quill pins. This
+//! is the backstop for any model that still loops: it ends the pass early with
+//! a clear error. [`Repetition`] watches the answer as it's decoded. It counts
+//! how many of the last [`WINDOW`] tokens finish an [`NGRAM`]-token sequence the
 //! answer already holds. A healthy answer repeats its JSON scaffolding between
 //! entries and little else; a loop or a run of junk repeats almost everything.
 
@@ -48,7 +51,7 @@ impl Repetition {
 
     /// The share of the last [`WINDOW`] tokens that repeat earlier text, once
     /// a full window has been written.
-    pub(super) fn share(&self) -> Option<f64> {
+    fn share(&self) -> Option<f64> {
         (self.recent.len() == WINDOW).then(|| self.repeats as f64 / WINDOW as f64)
     }
 

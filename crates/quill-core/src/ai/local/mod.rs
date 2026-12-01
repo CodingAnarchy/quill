@@ -420,22 +420,9 @@ impl Backend for LocalBackend {
 
         let mut generated: Vec<u32> = Vec::new();
         let mut repetition = Repetition::default();
-        // TEMP(#1360): experiment switches.
-        let tmp_presence: f32 = std::env::var("TMP_PRESENCE").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0);
-        let mut tmp_sampler = std::env::var("TMP_SAMPLE").is_ok().then(|| {
-            LogitsProcessor::from_sampling(1360, Sampling::TopKThenTopP { k: 20, p: 0.8, temperature: 0.7 })
-        });
-        let mut present = std::collections::HashSet::new();
         for _ in 0..req.max_tokens {
-            if tmp_presence > 0.0 {
-                for &t in &present {
-                    if let Some(l) = logits.get_mut(t as usize) {
-                        *l -= tmp_presence;
-                    }
-                }
-            }
             let next = match &mut constraint {
-                Some(c) => match self.pick_constrained(c, &logits, &generated, tmp_sampler.as_mut())? {
+                Some(c) => match self.pick_constrained(c, &logits, &generated)? {
                     Some(id) => id,
                     None => break, // nothing keeps the output valid → stop
                 },
@@ -446,10 +433,8 @@ impl Backend for LocalBackend {
                 break;
             }
             generated.push(next);
-            present.insert(next);
             repetition.push(next);
             if repetition.is_stuck() {
-                eprintln!("LOOP stuck at answer token {}", generated.len());
                 return Err(AiError::ModelNonCompliance(format!(
                     "the on-device model's answer began repeating itself, so it was stopped \
                      after {} tokens. Try a narrower scope, a larger local model, or Claude.",
@@ -617,39 +602,13 @@ impl LocalBackend {
         constraint: &mut Constraint,
         logits: &[f32],
         generated: &[u32],
-        sampler: Option<&mut LogitsProcessor>,
     ) -> Result<Option<u32>, AiError> {
         let prev = self
             .tokenizer
             .decode(generated, true)
             .map_err(|e| internal(format!("decode: {e}")))?;
-        // TEMP(#1360): rejection-sample, then fall back to the ranked scan.
-        if let Some(sampler) = sampler {
-            let mut scores = logits.to_vec();
-            for _ in 0..8 {
-                let t = Tensor::new(scores.as_slice(), &Device::Cpu).map_err(|e| internal(format!("{e}")))?;
-                let id = sampler.sample(&t).map_err(|e| internal(format!("{e}")))?;
-                if self.accepts(constraint, generated, &prev, id)? {
-                    return Ok(Some(id));
-                }
-                scores[id as usize] = f32::NEG_INFINITY;
-            }
-        }
-        for (rank, id) in rank_desc(logits).into_iter().enumerate() {
+        for id in rank_desc(logits) {
             if self.accepts(constraint, generated, &prev, id)? {
-                if rank > 0 && std::env::var("TMP_TRACE").is_ok() {
-                    let tail: String = prev.chars().rev().take(60).collect::<Vec<_>>().into_iter().rev().collect();
-                    let top = rank_desc(logits)[0];
-                    let mut ids = generated.to_vec(); ids.push(top);
-                    let whole = self.tokenizer.decode(&ids, true).unwrap_or_default();
-                    let mut ids2 = generated.to_vec(); ids2.push(id);
-                    let took = self.tokenizer.decode(&ids2, true).unwrap_or_default();
-                    eprintln!("TRACE n={} rank={rank} tail={tail:?} top={top} top_whole_tail={:?} extends={} took={:?}",
-                        generated.len(),
-                        whole.chars().rev().take(20).collect::<Vec<_>>().into_iter().rev().collect::<String>(),
-                        whole.starts_with(&prev),
-                        took.chars().rev().take(20).collect::<Vec<_>>().into_iter().rev().collect::<String>());
-                }
                 return Ok(Some(id));
             }
         }
@@ -665,41 +624,38 @@ impl LocalBackend {
         prev: &str,
         id: u32,
     ) -> Result<bool, AiError> {
-        {
-            // The piece this token adds = decode(generated+id) minus decode(generated).
-            let mut ids = generated.to_vec();
-            ids.push(id);
-            let whole = self
-                .tokenizer
-                .decode(&ids, true)
-                .map_err(|e| internal(format!("decode: {e}")))?;
-            let Some(piece) = whole.strip_prefix(prev) else {
-                return Ok(false); // detokenization wasn't a clean extension — skip this candidate
-            };
-            // A token that adds no text (an end-of-turn or other special token,
-            // which decodes to nothing) can't move the value forward; accepting
-            // it lets a model that wants to stop fill the budget with them and
-            // leave the JSON unfinished (#1355).
-            if piece.is_empty() {
-                return Ok(false);
-            }
-            // The value starts at once: whitespace before it is where a reasoning
-            // model pads, and a run of it can use up the whole token budget.
-            if prev.is_empty() && piece.starts_with(char::is_whitespace) {
-                return Ok(false);
-            }
-            // JSON allows any amount of whitespace between tokens, and greedy
-            // decoding falls into it: once a model writes a second space it
-            // keeps going, padding one answer with 8,000 spaces (#1358) and
-            // stalling others for dozens at a time (#1360). Only plain
-            // formatting is allowed, so a stall has to move on.
-            let mut joined = trailing_whitespace(prev).to_string();
-            joined.push_str(piece);
-            if !plain_whitespace(&joined) {
-                return Ok(false);
-            }
-            Ok(constraint.pick(std::iter::once((id, piece))).is_some())
+        // The piece this token adds = decode(generated+id) minus decode(generated).
+        let mut ids = generated.to_vec();
+        ids.push(id);
+        let whole = self
+            .tokenizer
+            .decode(&ids, true)
+            .map_err(|e| internal(format!("decode: {e}")))?;
+        let Some(piece) = whole.strip_prefix(prev) else {
+            return Ok(false); // detokenization wasn't a clean extension — skip this candidate
+        };
+        // A token that adds no text (an end-of-turn or other special token,
+        // which decodes to nothing) can't move the value forward; accepting
+        // it lets a model that wants to stop fill the budget with them and
+        // leave the JSON unfinished (#1355).
+        if piece.is_empty() {
+            return Ok(false);
         }
+        // The value starts at once: whitespace before it is where a reasoning
+        // model pads, and a run of it can use up the whole token budget.
+        if prev.is_empty() && piece.starts_with(char::is_whitespace) {
+            return Ok(false);
+        }
+        // JSON allows any amount of whitespace between tokens, and a model
+        // that loses its place falls into it: one answer was padded with
+        // 8,000 spaces (#1358), others stalled for dozens at a time (#1360).
+        // Only plain formatting is allowed, so a stall has to move on.
+        let mut joined = trailing_whitespace(prev).to_string();
+        joined.push_str(piece);
+        if !plain_whitespace(&joined) {
+            return Ok(false);
+        }
+        Ok(constraint.pick(std::iter::once((id, piece))).is_some())
     }
 }
 

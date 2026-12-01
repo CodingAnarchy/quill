@@ -300,7 +300,7 @@ dependencies = [
 [[package]]
 name = "candle-core"
 version = "0.11.1"
-source = "git+https://github.com/CodingAnarchy/candle?rev=21bc170e7c10a4b4a2e77c9dca499e121c3cd449#21bc170e7c10a4b4a2e77c9dca499e121c3cd449"
+source = "git+https://github.com/CodingAnarchy/candle?rev=465f2737dd0d092e90a15102f19ce2c32d7afa92#465f2737dd0d092e90a15102f19ce2c32d7afa92"
 dependencies = [
  "byteorder",
  "candle-metal-kernels",
@@ -329,7 +329,7 @@ dependencies = [
 [[package]]
 name = "candle-metal-kernels"
 version = "0.11.1"
-source = "git+https://github.com/CodingAnarchy/candle?rev=21bc170e7c10a4b4a2e77c9dca499e121c3cd449#21bc170e7c10a4b4a2e77c9dca499e121c3cd449"
+source = "git+https://github.com/CodingAnarchy/candle?rev=465f2737dd0d092e90a15102f19ce2c32d7afa92#465f2737dd0d092e90a15102f19ce2c32d7afa92"
 dependencies = [
  "block2",
  "half",
@@ -344,7 +344,7 @@ dependencies = [
 [[package]]
 name = "candle-nn"
 version = "0.11.1"
-source = "git+https://github.com/CodingAnarchy/candle?rev=21bc170e7c10a4b4a2e77c9dca499e121c3cd449#21bc170e7c10a4b4a2e77c9dca499e121c3cd449"
+source = "git+https://github.com/CodingAnarchy/candle?rev=465f2737dd0d092e90a15102f19ce2c32d7afa92#465f2737dd0d092e90a15102f19ce2c32d7afa92"
 dependencies = [
  "candle-core",
  "candle-metal-kernels",
@@ -361,7 +361,7 @@ dependencies = [
 [[package]]
 name = "candle-transformers"
 version = "0.11.1"
-source = "git+https://github.com/CodingAnarchy/candle?rev=21bc170e7c10a4b4a2e77c9dca499e121c3cd449#21bc170e7c10a4b4a2e77c9dca499e121c3cd449"
+source = "git+https://github.com/CodingAnarchy/candle?rev=465f2737dd0d092e90a15102f19ce2c32d7afa92#465f2737dd0d092e90a15102f19ce2c32d7afa92"
 dependencies = [
  "byteorder",
  "candle-core",
