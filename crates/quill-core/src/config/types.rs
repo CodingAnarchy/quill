@@ -302,6 +302,25 @@ impl HistoryConfig {
     }
 }
 
+/// The `[sync]` section (#1364): how devices share a book through its remote.
+/// It belongs to the book, not to a device, so it's read only from the book's
+/// own `book.toml` (`[quill.sync]`), the same on every device that opens it.
+#[derive(Clone, Deserialize, Default, Debug, PartialEq, Eq)]
+#[serde(default)]
+pub struct SyncConfig {
+    /// Keep each phone's edits on its own branch (`phone/<device>`) until the
+    /// author merges them, instead of syncing them straight into main. Off by
+    /// default: every device syncs into main and only a clash is set aside.
+    pub device_branches: bool,
+}
+
+impl SyncConfig {
+    /// The `[quill.sync]` section of the book at `root`.
+    pub fn for_project(root: &std::path::Path) -> Self {
+        super::project_section(root, "sync")
+    }
+}
+
 /// The `[general]` section (#837): app-level flags that aren't editor behavior,
 /// a theme, or a project setting. Today it carries only the first-run marker.
 #[derive(Clone, Deserialize, Default)]
