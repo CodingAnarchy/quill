@@ -223,26 +223,6 @@ impl App {
         self.message = Some(message.to_string());
     }
 
-    /// Run a pre-built request on a worker thread (#90), delivering `finish`'s
-    /// `Outcome` via `ai_rx`. Like [`App::spawn_ai`], but the request is assembled
-    /// by the caller (so it can be a full or an incremental pass).
-    pub(in crate::app) fn spawn_request(
-        &mut self,
-        message: &str,
-        req: ai::Request,
-        batch: bool,
-        finish: impl FnOnce(Result<ai::Response, ai::AiError>) -> Outcome + Send + 'static,
-    ) {
-        self.spawn_outcome(message, move |backend| {
-            let result = if batch {
-                backend.complete_batched(&req)
-            } else {
-                backend.complete(&req)
-            };
-            finish(result)
-        });
-    }
-
     /// A human label for the AI backend that will actually run (#371): the active
     /// one, accounting for the `offline` privacy pin. Shown in the run-action menu
     /// and the switch's confirmation.

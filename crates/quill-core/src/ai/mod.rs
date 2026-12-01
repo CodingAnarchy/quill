@@ -140,6 +140,14 @@ pub trait Backend: Send + Sync {
     /// handed out, so a changed setting takes effect on the next request. Only
     /// the local backend reasons; the rest ignore it.
     fn set_reasoning_budget(&self, _budget: ReasoningBudget) {}
+
+    /// Whether this backend runs a model on this computer (#1372). A local
+    /// model does one thing per answer far better than two, so a pass that
+    /// asks for two (the continuity timeline and its contradictions) splits
+    /// into one request each on it.
+    fn on_device(&self) -> bool {
+        false
+    }
 }
 
 /// One completion request. `cached_context` is the large, slowly-changing prefix

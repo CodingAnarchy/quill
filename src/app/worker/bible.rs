@@ -32,6 +32,17 @@ pub(in crate::app) struct BibleTracker {
     incr: fn(&str, &str, &str) -> ai::Request,
     /// Parse the completed response into this tracker's [`Outcome`] variant.
     finish: fn(Result<ai::Response, ai::AiError>) -> Outcome,
+    /// Run a built request on a backend: one call for most trackers;
+    /// continuity splits into two on a local model (#1372).
+    complete: Complete,
+}
+
+/// How a tracker runs a built request on a backend.
+type Complete = fn(&dyn Backend, &ai::Request) -> Result<ai::Response, ai::AiError>;
+
+/// One request, one call: every tracker but continuity.
+fn complete_once(backend: &dyn Backend, req: &ai::Request) -> Result<ai::Response, ai::AiError> {
+    backend.complete(req)
 }
 
 /// The bible tracker behind a costed AI action, or `None` for findings-only and
@@ -50,6 +61,7 @@ pub(in crate::app) fn bible_tracker(action: AiAction) -> Option<BibleTracker> {
             full: character::build_request,
             incr: character::build_incremental_request,
             finish: |r| Outcome::Characters(r.and_then(|resp| character::parse(&resp.text))),
+            complete: complete_once,
         }),
         AiAction::Continuity => Some(BibleTracker {
             key,
@@ -59,6 +71,7 @@ pub(in crate::app) fn bible_tracker(action: AiAction) -> Option<BibleTracker> {
             full: continuity::build_request,
             incr: continuity::build_incremental_request,
             finish: |r| Outcome::Continuity(r.and_then(|resp| continuity::parse(&resp.text))),
+            complete: continuity::complete,
         }),
         AiAction::Setting => Some(BibleTracker {
             key,
@@ -68,6 +81,7 @@ pub(in crate::app) fn bible_tracker(action: AiAction) -> Option<BibleTracker> {
             full: setting::build_request,
             incr: setting::build_incremental_request,
             finish: |r| Outcome::Setting(r.and_then(|resp| setting::parse(&resp.text))),
+            complete: complete_once,
         }),
         AiAction::Plot => Some(BibleTracker {
             key,
@@ -77,6 +91,7 @@ pub(in crate::app) fn bible_tracker(action: AiAction) -> Option<BibleTracker> {
             full: plot::build_request,
             incr: plot::build_incremental_request,
             finish: |r| Outcome::Plot(r.and_then(|resp| plot::parse(&resp.text))),
+            complete: complete_once,
         }),
         AiAction::Theme => Some(BibleTracker {
             key,
@@ -86,6 +101,7 @@ pub(in crate::app) fn bible_tracker(action: AiAction) -> Option<BibleTracker> {
             full: ai_theme::build_request,
             incr: ai_theme::build_incremental_request,
             finish: |r| Outcome::Theme(r.and_then(|resp| ai_theme::parse(&resp.text))),
+            complete: complete_once,
         }),
         _ => None,
     }
@@ -145,7 +161,7 @@ impl App {
     /// or skip (already current). The tracker carries its own request builders and
     /// parse (#510): `t.full`/`t.incr` build the request for each case, `t.finish`
     /// turns the response into the matching [`Outcome`].
-    #[allow(clippy::needless_pass_by_value)] // consumes the tracker: t.finish is moved into spawn_request
+    #[allow(clippy::needless_pass_by_value)] // consumes the tracker: its fns move into the worker
     pub(in crate::app) fn run_bible_tracker(&mut self, t: BibleTracker, book: usize, force: bool) {
         let (scope, prior, current) = self.plan_bible_pass(&t, book);
         // The AI palette's `R` forces a full rebuild regardless of the delta (#176).
@@ -223,7 +239,8 @@ impl App {
         // a batch still legitimately processing. The batch machinery
         // (`Backend::complete_batched`, the `cost::estimate` discount) is retained
         // for a future opt-in background "update" that can tolerate the latency (#950).
-        self.spawn_request(base_msg, req, false, t.finish);
+        let (complete, finish) = (t.complete, t.finish);
+        self.spawn_outcome(base_msg, move |backend| finish(complete(backend, &req)));
     }
 
     /// Build the full-manuscript rebuild request for a background batch update
@@ -312,6 +329,7 @@ impl App {
         let model = model.to_string();
         let incr = t.incr;
         let finish = t.finish;
+        let complete = t.complete;
 
         let merge = series.then(|| self.other_books_files(book));
         self.pending_pass = Some((t.key.to_string(), current, merge));
@@ -334,7 +352,7 @@ impl App {
             };
             let context = ai::incremental::with_prior_passages(&retrieved, &changed_text);
             let req = incr(&prior, &context, &model);
-            finish(backend.complete(&req))
+            finish(complete(backend, &req))
         });
     }
 
@@ -395,6 +413,7 @@ impl App {
         let model = model.to_string();
         let incr = t.incr;
         let finish = t.finish;
+        let complete = t.complete;
         // `est(system + running bible + MAX_OUTPUT_TOKENS)`: the request overhead
         // besides the chapter chunk. The system prompt is bounded and small; the
         // running bible grows, so it's measured per step inside the loop.
@@ -420,6 +439,7 @@ impl App {
                 &model,
                 incr,
                 finish,
+                complete,
                 &progress,
                 total,
             );
@@ -651,6 +671,7 @@ fn fold_rebuild(
     model: &str,
     incr: fn(&str, &str, &str) -> ai::Request,
     finish: fn(Result<ai::Response, ai::AiError>) -> Outcome,
+    complete: Complete,
     progress: &Arc<Mutex<Option<(usize, usize)>>>,
     total: usize,
 ) -> Outcome {
@@ -687,7 +708,7 @@ fn fold_rebuild(
             .iter()
             .map(|(text, _)| text.as_str())
             .collect();
-        let resp = match backend.complete(&incr(&running_bible, &chunk, model)) {
+        let resp = match complete(backend, &incr(&running_bible, &chunk, model)) {
             Ok(r) => r,
             Err(e) => return finish(Err(e)),
         };

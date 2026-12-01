@@ -10,7 +10,7 @@ use std::fmt::{self, Display, Write};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::{bible, incremental, AiError, Request, MAX_OUTPUT_TOKENS};
+use super::{bible, incremental, AiError, Backend, Request, Response, Usage, MAX_OUTPUT_TOKENS};
 
 /// The closed set of continuity-contradiction categories the prompt asks for
 /// (#1082). Deserialized straight from the model reply; an out-of-contract value
@@ -89,24 +89,27 @@ by title.";
 
 /// The JSON Schema for a continuity reply.
 pub fn schema() -> Value {
-    let event = super::object_schema(
+    super::object_schema(
+        vec![("events", events()), ("findings", findings())],
+        &["events", "findings"],
+    )
+}
+
+/// The `events` list of a continuity reply.
+fn events() -> Value {
+    super::array_of(super::object_schema(
         vec![
             ("description", super::string_field()),
             ("chapter", super::string_field()),
             ("story_order", json!({ "type": "integer" })),
         ],
         &["description", "chapter", "story_order"],
-    );
-    super::object_schema(
-        vec![
-            ("events", super::array_of(event)),
-            (
-                "findings",
-                super::array_of(super::chapters_finding("kind", "detail")),
-            ),
-        ],
-        &["events", "findings"],
-    )
+    ))
+}
+
+/// The `findings` list of a continuity reply.
+fn findings() -> Value {
+    super::array_of(super::chapters_finding("kind", "detail"))
 }
 
 /// Build the continuity request: the manuscript as cached context, schema attached.
@@ -161,6 +164,113 @@ pub fn parse(text: &str) -> Result<Continuity, AiError> {
     super::parse_json(text, "continuity")
 }
 
+// --- One request per question on a local model (#1372) ----------------------
+
+/// The contradiction check on a local model, asked on its own: what it's
+/// looking for, and that a quote of each side is the evidence.
+const CHECK_SYSTEM: &str = "You are a careful continuity editor. Read the novel \
+manuscript and list every continuity contradiction: places where two passages \
+state facts that cannot both be true, such as a character in two places at once, \
+an age, family, or origin that doesn't add up, a season out of order, or an \
+object used after it was lost or destroyed. For each, quote what each passage \
+says, and name the chapters by title. Classify each as location, age, object, \
+or timeline. Report only real contradictions: not stylistic choices, and not a \
+rumour or mistake the story itself corrects. If there are none, return an empty \
+list.";
+
+/// What the timeline step asks for when the contradictions are checked apart.
+const TIMELINE_ONLY: &str = "\n\nFor now, return only the story events; the \
+contradictions are checked separately.";
+
+/// What the contradiction step asks for in a revise, where the system prompt
+/// has to stay to explain the existing timeline.
+const CHECK_ONLY: &str = "\n\nFor now, return only the continuity contradictions, \
+quoting what each passage says; the timeline is revised separately. If there \
+are none, return an empty list.";
+
+/// Run a continuity request. On Claude it's one request, as built. On a local
+/// model, which asked for the timeline and the contradictions at once spends
+/// its effort on the timeline and reports nothing (13 runs, 0 findings),
+/// it's two: the timeline, answered straight away, then the contradictions,
+/// asked on their own and reasoned through. Their answers merge into the one
+/// [`Continuity`] reply the pass always returned.
+pub fn complete(backend: &dyn Backend, req: &Request) -> Result<Response, AiError> {
+    if !(req.reasoning && backend.on_device()) {
+        return backend.complete(req);
+    }
+    let (timeline, check) = split(req);
+    let timeline = backend.complete(&timeline)?;
+    let check = backend.complete(&check)?;
+    let mut merged = parse(&timeline.text)?;
+    merged.findings = parse(&check.text)?.findings;
+    let text = serde_json::to_string(&merged)
+        .map_err(|e| AiError::Internal(format!("continuity: {e}")))?;
+    Ok(Response {
+        text,
+        usage: Usage {
+            input_tokens: timeline.usage.input_tokens + check.usage.input_tokens,
+            output_tokens: timeline.usage.output_tokens + check.usage.output_tokens,
+            cache_read_tokens: timeline.usage.cache_read_tokens + check.usage.cache_read_tokens,
+            reasoning_tokens: timeline.usage.reasoning_tokens + check.usage.reasoning_tokens,
+        },
+    })
+}
+
+/// A continuity request as its two steps: the timeline (events only, no
+/// reasoning) and the contradiction check (findings only, reasoning). A full
+/// pass's check gets its own system prompt; a revise keeps its own, since that
+/// explains the existing timeline the check measures the changes against.
+fn split(req: &Request) -> (Request, Request) {
+    let step = |user: String, schema: Value, reasoning: bool, system: Option<String>| Request {
+        system,
+        cached_context: req.cached_context.clone(),
+        user,
+        model: req.model.clone(),
+        max_tokens: req.max_tokens,
+        json_schema: Some(schema),
+        reasoning,
+    };
+    let timeline = step(
+        format!("{}{TIMELINE_ONLY}", req.user),
+        super::object_schema(vec![("events", events())], &["events"]),
+        false,
+        req.system.clone(),
+    );
+    let full = req.system.as_deref() == Some(SYSTEM);
+    let check = step(
+        if full {
+            "List the continuity contradictions in this manuscript.".to_string()
+        } else {
+            format!("{}{CHECK_ONLY}", req.user)
+        },
+        super::object_schema(vec![("findings", check_findings())], &["findings"]),
+        true,
+        if full {
+            Some(CHECK_SYSTEM.to_string())
+        } else {
+            req.system.clone()
+        },
+    );
+    (timeline, check)
+}
+
+/// The `findings` list for the contradiction step, with `kind` held to the
+/// four categories the reply understands rather than whatever word the model
+/// reaches for.
+fn check_findings() -> Value {
+    super::array_of(super::object_schema(
+        vec![
+            (
+                "kind",
+                json!({ "enum": ["location", "age", "object", "timeline"] }),
+            ),
+            ("detail", super::string_field()),
+            ("chapters", super::string_array()),
+        ],
+        &["kind", "detail", "chapters"],
+    ))
+}
+
 /// Render the timeline bible file: events in narrative order, then sorted into
 /// story (chronological) order, via [`bible::render`]. `today` is the date.
 pub fn render_timeline(c: &Continuity, notes: &str, today: &str) -> String {
@@ -198,7 +308,127 @@ pub fn render_timeline(c: &Continuity, notes: &str, today: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
     use super::*;
+
+    /// What one request asked.
+    #[derive(Clone)]
+    struct Asked {
+        system: Option<String>,
+        user: String,
+        schema: Value,
+        reasoning: bool,
+    }
+
+    /// A backend that answers each request with the next canned reply and
+    /// keeps what it was asked.
+    struct Scripted {
+        on_device: bool,
+        replies: Mutex<Vec<&'static str>>,
+        asked: Mutex<Vec<Asked>>,
+    }
+
+    impl Scripted {
+        fn new(on_device: bool, replies: &[&'static str]) -> Self {
+            Self {
+                on_device,
+                replies: Mutex::new(replies.iter().rev().copied().collect()),
+                asked: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn asked(&self) -> Vec<Asked> {
+            self.asked.lock().expect("asked").clone()
+        }
+    }
+
+    impl Backend for Scripted {
+        fn complete(&self, req: &Request) -> Result<Response, AiError> {
+            self.asked.lock().expect("asked").push(Asked {
+                system: req.system.clone(),
+                user: req.user.clone(),
+                schema: req.json_schema.clone().unwrap_or_default(),
+                reasoning: req.reasoning,
+            });
+            let text = self
+                .replies
+                .lock()
+                .expect("replies")
+                .pop()
+                .expect("a reply for every request");
+            Ok(Response {
+                text: text.to_string(),
+                usage: Usage {
+                    output_tokens: 10,
+                    reasoning_tokens: 4,
+                    ..Usage::default()
+                },
+            })
+        }
+
+        fn on_device(&self) -> bool {
+            self.on_device
+        }
+    }
+
+    const EVENTS: &str = r#"{"events":[{"description":"Bingley takes Netherfield","chapter":"Chapter 1","story_order":1}]}"#;
+    const FINDINGS: &str = r#"{"findings":[{"kind":"location","detail":"Chapter 1 says the north of England; Chapter 3 says Cornwall","chapters":["Chapter 1","Chapter 3"]}]}"#;
+
+    #[test]
+    fn claude_gets_the_pass_as_one_request() {
+        let backend = Scripted::new(false, &[r#"{"events":[],"findings":[]}"#]);
+        let req = build_request("text".into(), "auto");
+        complete(&backend, &req).expect("the pass");
+        let asked = backend.asked();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0].schema, schema(), "the whole schema, as built");
+    }
+
+    #[test]
+    fn a_local_model_builds_the_timeline_then_checks_for_contradictions() {
+        let backend = Scripted::new(true, &[EVENTS, FINDINGS]);
+        let req = build_request("text".into(), "auto");
+        let resp = complete(&backend, &req).expect("the pass");
+
+        let asked = backend.asked();
+        assert_eq!(asked.len(), 2);
+        let (timeline, check) = (&asked[0], &asked[1]);
+        assert!(!timeline.reasoning, "the timeline answers straight away");
+        assert!(timeline.schema["properties"].get("findings").is_none());
+        assert!(check.reasoning, "the contradiction check reasons");
+        assert!(check.schema["properties"].get("events").is_none());
+        assert_eq!(check.system.as_deref(), Some(CHECK_SYSTEM));
+
+        let merged = parse(&resp.text).expect("one continuity reply");
+        assert_eq!(merged.events.len(), 1);
+        assert_eq!(merged.findings.len(), 1);
+        assert_eq!(merged.findings[0].kind, FindingKind::Location);
+        assert_eq!(resp.usage.output_tokens, 20, "both steps count");
+        assert_eq!(resp.usage.reasoning_tokens, 8);
+    }
+
+    #[test]
+    fn a_local_revise_checks_against_the_existing_timeline() {
+        let backend = Scripted::new(true, &[EVENTS, FINDINGS]);
+        let req = build_incremental_request("prior", "changed", "auto");
+        complete(&backend, &req).expect("the pass");
+        let asked = backend.asked();
+        assert_eq!(
+            asked[1].system.as_deref(),
+            Some(REVISE_SYSTEM),
+            "the revise prompt explains the timeline the changes are checked against"
+        );
+        assert!(asked[1].user.ends_with(CHECK_ONLY));
+        assert!(asked[0].user.ends_with(TIMELINE_ONLY));
+    }
+
+    #[test]
+    fn a_failed_step_fails_the_pass() {
+        let backend = Scripted::new(true, &[EVENTS, "not json"]);
+        let req = build_request("text".into(), "auto");
+        assert!(complete(&backend, &req).is_err());
+    }
 
     fn sample() -> Continuity {
         Continuity {

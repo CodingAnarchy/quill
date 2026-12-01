@@ -75,6 +75,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Re-running `install.sh` to upgrade on a Mac no longer leaves a `quill` that
   is killed as soon as it starts. The script now swaps in a new file instead
   of overwriting the old binary in place.
+- On a local model, the timeline and continuity pass now reports
+  contradictions. It used to ask for the timeline and the contradictions in one
+  answer, and the model spent its effort on the timeline and reported none. It
+  now builds the timeline first, then checks for contradictions on their own,
+  thinking first. On three chapters with a contradiction planted, 14B caught it
+  and 8B didn't; on the same chapters unaltered, 14B reported nothing and 8B one
+  false alarm. The pass takes about twice as long. Claude passes are unchanged
+  (#1372).
 - "Configure by description" can now turn AI commit messages on or off. It
   offered the setting but then rejected it as unknown.
 
