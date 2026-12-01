@@ -50,8 +50,11 @@ use candle_transformers::models::quantized_qwen3::ModelWeights as Qwen3;
 use tokenizers::Tokenizer;
 
 use self::memory::Shape;
+use self::repeat::Repetition;
 
 mod memory;
+mod repeat;
+mod shape;
 
 use crate::ai::constrain::Constraint;
 use crate::ai::model_select::{self, Accel, Hardware, STANDARD_CONTEXT_TOKENS};
@@ -70,13 +73,37 @@ const OPEN_THINK: &str = "<think>\n";
 /// ended its reasoning or ran out of budget.
 const CLOSE_THINK: &str = "\n</think>\n\n";
 
-/// The longest run of whitespace a constrained answer may hold: room for a
-/// pretty-printed line break and indent, not a page of padding.
-const MAX_WHITESPACE_RUN: usize = 64;
+/// The deepest indent a line of a constrained answer may start with.
+const MAX_INDENT: usize = 20;
 
-/// How many whitespace characters `text` ends with.
-fn trailing_whitespace(text: &str) -> usize {
-    text.chars().rev().take_while(|c| c.is_whitespace()).count()
+/// Whether every run of whitespace in `text` is what formatted JSON writes:
+/// one space, or a line break and an indent of at most [`MAX_INDENT`]. A run
+/// still being written counts too, so `text` can end partway through one.
+fn plain_whitespace(text: &str) -> bool {
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if !c.is_whitespace() {
+            continue;
+        }
+        let mut indent = 0;
+        while let Some(&next) = chars.peek().filter(|n| n.is_whitespace()) {
+            chars.next();
+            if c != '\n' || !matches!(next, ' ' | '\t') {
+                return false;
+            }
+            indent += 1;
+        }
+        if indent > MAX_INDENT {
+            return false;
+        }
+    }
+    true
+}
+
+/// The whitespace `text` ends with.
+fn trailing_whitespace(text: &str) -> &str {
+    let content = text.trim_end_matches(char::is_whitespace).len();
+    &text[content..]
 }
 
 /// How many prompt tokens go through the model in one forward pass; see
@@ -220,11 +247,14 @@ impl LocalBackend {
             .system
             .as_deref()
             .unwrap_or("You are a helpful assistant.");
-        let user = if req.cached_context.is_empty() {
+        let mut user = if req.cached_context.is_empty() {
             req.user.clone()
         } else {
             format!("{}\n\n{}", req.cached_context, req.user)
         };
+        if let Some(schema) = &req.json_schema {
+            user.push_str(&schema_instruction(schema));
+        }
         format!(
             "<|im_start|>system\n{base}{switch}<|im_end|>\n<|im_start|>user\n{user}<|im_end|>\n<|im_start|>assistant\n{prefill}"
         )
@@ -268,6 +298,15 @@ impl LocalBackend {
         }
         Ok((self.encode(&Self::prompt(req), true)?, None))
     }
+}
+
+/// The shape a constrained answer must take, written into the prompt (#1360);
+/// see [`shape`].
+fn schema_instruction(schema: &serde_json::Value) -> String {
+    format!(
+        "\n\nReply with only JSON in this shape, filling in each placeholder:\n{}",
+        shape::outline(schema)
+    )
 }
 
 /// How a reasoning request thinks (#1355): the `</think>` token that ends the
@@ -380,9 +419,23 @@ impl Backend for LocalBackend {
         };
 
         let mut generated: Vec<u32> = Vec::new();
+        let mut repetition = Repetition::default();
+        // TEMP(#1360): experiment switches.
+        let tmp_presence: f32 = std::env::var("TMP_PRESENCE").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+        let mut tmp_sampler = std::env::var("TMP_SAMPLE").is_ok().then(|| {
+            LogitsProcessor::from_sampling(1360, Sampling::TopKThenTopP { k: 20, p: 0.8, temperature: 0.7 })
+        });
+        let mut present = std::collections::HashSet::new();
         for _ in 0..req.max_tokens {
+            if tmp_presence > 0.0 {
+                for &t in &present {
+                    if let Some(l) = logits.get_mut(t as usize) {
+                        *l -= tmp_presence;
+                    }
+                }
+            }
             let next = match &mut constraint {
-                Some(c) => match self.pick_constrained(c, &logits, &generated)? {
+                Some(c) => match self.pick_constrained(c, &logits, &generated, tmp_sampler.as_mut())? {
                     Some(id) => id,
                     None => break, // nothing keeps the output valid → stop
                 },
@@ -393,6 +446,16 @@ impl Backend for LocalBackend {
                 break;
             }
             generated.push(next);
+            present.insert(next);
+            repetition.push(next);
+            if repetition.is_stuck() {
+                eprintln!("LOOP stuck at answer token {}", generated.len());
+                return Err(AiError::ModelNonCompliance(format!(
+                    "the on-device model's answer began repeating itself, so it was stopped \
+                     after {} tokens. Try a narrower scope, a larger local model, or Claude.",
+                    generated.len()
+                )));
+            }
             if constraint.as_ref().is_some_and(Constraint::is_complete) {
                 break; // a complete schema-valid value
             }
@@ -554,13 +617,55 @@ impl LocalBackend {
         constraint: &mut Constraint,
         logits: &[f32],
         generated: &[u32],
+        sampler: Option<&mut LogitsProcessor>,
     ) -> Result<Option<u32>, AiError> {
-        let ranked = rank_desc(logits);
         let prev = self
             .tokenizer
             .decode(generated, true)
             .map_err(|e| internal(format!("decode: {e}")))?;
-        for id in ranked {
+        // TEMP(#1360): rejection-sample, then fall back to the ranked scan.
+        if let Some(sampler) = sampler {
+            let mut scores = logits.to_vec();
+            for _ in 0..8 {
+                let t = Tensor::new(scores.as_slice(), &Device::Cpu).map_err(|e| internal(format!("{e}")))?;
+                let id = sampler.sample(&t).map_err(|e| internal(format!("{e}")))?;
+                if self.accepts(constraint, generated, &prev, id)? {
+                    return Ok(Some(id));
+                }
+                scores[id as usize] = f32::NEG_INFINITY;
+            }
+        }
+        for (rank, id) in rank_desc(logits).into_iter().enumerate() {
+            if self.accepts(constraint, generated, &prev, id)? {
+                if rank > 0 && std::env::var("TMP_TRACE").is_ok() {
+                    let tail: String = prev.chars().rev().take(60).collect::<Vec<_>>().into_iter().rev().collect();
+                    let top = rank_desc(logits)[0];
+                    let mut ids = generated.to_vec(); ids.push(top);
+                    let whole = self.tokenizer.decode(&ids, true).unwrap_or_default();
+                    let mut ids2 = generated.to_vec(); ids2.push(id);
+                    let took = self.tokenizer.decode(&ids2, true).unwrap_or_default();
+                    eprintln!("TRACE n={} rank={rank} tail={tail:?} top={top} top_whole_tail={:?} extends={} took={:?}",
+                        generated.len(),
+                        whole.chars().rev().take(20).collect::<Vec<_>>().into_iter().rev().collect::<String>(),
+                        whole.starts_with(&prev),
+                        took.chars().rev().take(20).collect::<Vec<_>>().into_iter().rev().collect::<String>());
+                }
+                return Ok(Some(id));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Whether `constraint` takes token `id` after `generated` (which decodes
+    /// to `prev`), and if so, take it.
+    fn accepts(
+        &self,
+        constraint: &mut Constraint,
+        generated: &[u32],
+        prev: &str,
+        id: u32,
+    ) -> Result<bool, AiError> {
+        {
             // The piece this token adds = decode(generated+id) minus decode(generated).
             let mut ids = generated.to_vec();
             ids.push(id);
@@ -568,35 +673,33 @@ impl LocalBackend {
                 .tokenizer
                 .decode(&ids, true)
                 .map_err(|e| internal(format!("decode: {e}")))?;
-            let Some(piece) = whole.strip_prefix(&prev) else {
-                continue; // detokenization wasn't a clean extension — skip this candidate
+            let Some(piece) = whole.strip_prefix(prev) else {
+                return Ok(false); // detokenization wasn't a clean extension — skip this candidate
             };
             // A token that adds no text (an end-of-turn or other special token,
             // which decodes to nothing) can't move the value forward; accepting
             // it lets a model that wants to stop fill the budget with them and
             // leave the JSON unfinished (#1355).
             if piece.is_empty() {
-                continue;
+                return Ok(false);
             }
             // The value starts at once: whitespace before it is where a reasoning
             // model pads, and a run of it can use up the whole token budget.
             if prev.is_empty() && piece.starts_with(char::is_whitespace) {
-                continue;
+                return Ok(false);
             }
             // JSON allows any amount of whitespace between tokens, and greedy
-            // decoding can fall into emitting nothing else: Qwen3 8B padded one
-            // continuity answer with 8,000 spaces until it ran out of tokens
-            // (#1358). Past a short run, take the best token that adds content.
-            if piece.chars().all(char::is_whitespace)
-                && trailing_whitespace(&prev) + piece.chars().count() > MAX_WHITESPACE_RUN
-            {
-                continue;
+            // decoding falls into it: once a model writes a second space it
+            // keeps going, padding one answer with 8,000 spaces (#1358) and
+            // stalling others for dozens at a time (#1360). Only plain
+            // formatting is allowed, so a stall has to move on.
+            let mut joined = trailing_whitespace(prev).to_string();
+            joined.push_str(piece);
+            if !plain_whitespace(&joined) {
+                return Ok(false);
             }
-            if constraint.pick(std::iter::once((id, piece))).is_some() {
-                return Ok(Some(id));
-            }
+            Ok(constraint.pick(std::iter::once((id, piece))).is_some())
         }
-        Ok(None)
     }
 }
 
