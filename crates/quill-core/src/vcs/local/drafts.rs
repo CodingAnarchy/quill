@@ -108,6 +108,28 @@ pub fn checkout_branch(root: &std::path::Path, name: &str) -> Result<(), String>
     Ok(())
 }
 
+/// The drafts with work the current one doesn't have (#1364): each local branch
+/// whose tip isn't already part of the checked-out one. What the drafts overlay
+/// marks on a phone's branch, so the author can see it's waiting to be merged.
+pub fn unmerged_drafts(root: &std::path::Path) -> Result<Vec<String>, String> {
+    let repo = open_repo(root)?;
+    let head = repo
+        .head()
+        .and_then(|h| h.peel_to_commit())
+        .map_err(|e| e.to_string())?
+        .id();
+    let mut names = Vec::new();
+    for name in list_branches(root)? {
+        let Ok(tip) = repo.refname_to_id(&format!("refs/heads/{name}")) else {
+            continue;
+        };
+        if tip != head && !repo.graph_descendant_of(head, tip).unwrap_or(false) {
+            names.push(name);
+        }
+    }
+    Ok(names)
+}
+
 /// The result of merging one draft into another (#965): a clean merge that landed a
 /// commit, or a set of per-chapter conflicts that stopped it. On [`Conflicts`] the
 /// repo is left exactly as it was — nothing committed, both drafts intact — so the

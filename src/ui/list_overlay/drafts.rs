@@ -11,6 +11,7 @@ use ratatui::{layout::Rect, Frame};
 use super::{draw_list_overlay_recording, list_row};
 use crate::app::ListLayout;
 use crate::mode::DraftsMenu;
+use crate::vcs::PHONE_DRAFT_PREFIX;
 
 /// Render the drafts overlay (#965): every draft (local branch), the current one
 /// tagged "· current", selectable to switch / merge. `recorder` captures the row
@@ -29,6 +30,9 @@ pub(in crate::ui) fn draw_drafts(
         .map(|(i, name)| {
             let secondary = if *name == menu.current {
                 Some("· current".to_string())
+            } else if name.starts_with(PHONE_DRAFT_PREFIX) && menu.unmerged.contains(name) {
+                // A phone's work waiting to be merged (#1233, #1364).
+                Some("· edits to merge".to_string())
             } else {
                 None
             };

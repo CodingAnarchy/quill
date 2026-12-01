@@ -17,7 +17,7 @@ use super::App;
 use crate::ai;
 use crate::app::configure::validate_change;
 use crate::app::dispatch::vim_remap_actions;
-use crate::config;
+use crate::config::{self, SyncConfig};
 use crate::mode::{
     Command, Mode, PaletteItem, Pending, SettingBool, SettingPicker, SettingPlacement,
     SettingTextKnob,
@@ -117,6 +117,15 @@ impl App {
                 Command::OpenSettingPicker(SettingPicker::AutoHistory),
             ),
             PaletteItem::new(
+                "iPhone edits on their own branch",
+                format!(
+                    "Currently: {}. For this book: the phone writes on its own branch until \
+                     you merge it from Drafts",
+                    on_off(SyncConfig::for_project(&self.project.root).device_branches)
+                ),
+                Command::OpenSettingPicker(SettingPicker::DeviceBranches),
+            ),
+            PaletteItem::new(
                 "AI commit messages",
                 format!(
                     "Currently: {}. The local model drafts each commit's message from the diff; \
@@ -167,6 +176,13 @@ impl App {
                 vec![
                     PaletteItem::new("On", "", Command::SetAiCommitMessages(true)),
                     PaletteItem::new("Off", "", Command::SetAiCommitMessages(false)),
+                ],
+            ),
+            SettingPicker::DeviceBranches => self.open_palette(
+                "iPhone edits on their own branch",
+                vec![
+                    PaletteItem::new("On", "", Command::SetDeviceBranches(true)),
+                    PaletteItem::new("Off", "", Command::SetDeviceBranches(false)),
                 ],
             ),
             SettingPicker::LocalReasoning => self.open_local_reasoning_picker(),
@@ -325,6 +341,39 @@ impl App {
             "Automatic version history off. The history so far is kept."
         };
         self.persist_config_setting("history", "automatic", &on.to_string(), note);
+    }
+
+    /// Keep the iPhone's edits on its own branch for this book, or not
+    /// (#1364): `[quill.sync] device_branches` in the book's own `book.toml`,
+    /// so it travels with the book and every device reads it the same way. The
+    /// phone sees the change once it's committed and synced.
+    pub(crate) fn set_device_branches(&mut self, on: bool) {
+        let path = Project::manifest_path(&self.project.root);
+        let written = read_existing(&path).and_then(|text| {
+            let updated =
+                config::set_value(&text, "quill.sync", "device_branches", &on.to_string());
+            crate::atomic::write(&path, updated.as_bytes())
+        });
+        match written {
+            Ok(()) => {
+                config::forget_parsed();
+                self.message = Some(
+                    if on {
+                        "On for this book: the iPhone writes on its own branch. Commit and sync so \
+                         the phone picks it up."
+                    } else {
+                        "Off for this book: the iPhone syncs into main again. Commit and sync so \
+                         the phone picks it up."
+                    }
+                    .to_string(),
+                );
+                self.open_settings_menu();
+            }
+            Err(e) => {
+                self.message = Some(format!("Couldn't write book.toml: {e}"));
+                self.mode = self.editing_mode();
+            }
+        }
     }
 
     /// Turn local-AI commit message drafts on or off, `[ai] commit_messages`.
