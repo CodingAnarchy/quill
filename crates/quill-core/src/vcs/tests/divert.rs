@@ -37,9 +37,15 @@ impl Devices {
     }
 
     fn desk_writes(&self, file: &str, text: &str) {
+        self.desk_commits(file, text);
+        push(&self.desk).unwrap();
+    }
+
+    /// An edit committed on the desk and not pushed: what the desk's Sync
+    /// has to send.
+    fn desk_commits(&self, file: &str, text: &str) {
         fs::write(self.desk.join(file), text).unwrap();
         commit(&self.desk, "desk edit").unwrap();
-        push(&self.desk).unwrap();
     }
 }
 
@@ -194,4 +200,107 @@ fn after_the_desk_merges_the_draft_the_phone_gets_the_merged_text() {
         "{out:?}"
     );
     assert_eq!(read(&d.phone, "one.md"), "Desk, then phone.\n");
+}
+
+#[test]
+fn a_draft_name_another_device_already_pushed_is_not_reused() {
+    let d = Devices::new("divert-taken");
+    d.desk_writes("one.md", "Desk 1.\n");
+    fs::write(d.phone.join("one.md"), "Phone 1.\n").unwrap();
+    let DeviceSync::Diverted { draft: first } = phone_sync(&d) else {
+        panic!("expected a diversion");
+    };
+
+    // A second device, cloned fresh, has none of the first one's drafts.
+    let second = d.phone.parent().unwrap().join("second");
+    clone(d.remote.to_str().unwrap(), &second).unwrap();
+    d.desk_writes("one.md", "Desk 2.\n");
+    fs::write(second.join("one.md"), "Second device.\n").unwrap();
+    let out = sync_or_divert(&second, "Edits on iPad").expect("the work is parked");
+    let DeviceSync::Diverted { draft } = out else {
+        panic!("expected a diversion, got {out:?}");
+    };
+    assert_ne!(
+        draft, first,
+        "a new name, not the one already on the remote"
+    );
+
+    // Both drafts are on the remote, each with its own device's text.
+    let remote = git2::Repository::open_bare(&d.remote).unwrap();
+    for (name, text) in [(&first, "Phone 1.\n"), (&draft, "Second device.\n")] {
+        let tree = remote
+            .find_branch(name, git2::BranchType::Local)
+            .unwrap()
+            .get()
+            .peel_to_tree()
+            .unwrap();
+        let blob = tree
+            .get_path(Path::new("one.md"))
+            .unwrap()
+            .to_object(&remote)
+            .unwrap();
+        assert_eq!(blob.as_blob().unwrap().content(), text.as_bytes(), "{name}");
+    }
+}
+
+#[test]
+fn each_device_only_syncs_and_both_end_up_with_both_edits() {
+    let d = Devices::new("divert-both-sync");
+    d.desk_commits("one.md", "One, from the desk.\n");
+    let desk = sync(&d.desk).unwrap();
+    assert!(desk.summary.contains("Sent your edits"), "{}", desk.summary);
+
+    fs::write(d.phone.join("two.md"), "Two, from the phone.\n").unwrap();
+    phone_sync(&d);
+    assert_eq!(read(&d.phone, "one.md"), "One, from the desk.\n");
+
+    sync(&d.desk).unwrap();
+    assert_eq!(read(&d.desk, "two.md"), "Two, from the phone.\n");
+    assert_eq!(read(&d.desk, "one.md"), "One, from the desk.\n");
+}
+
+#[test]
+fn a_conflict_the_desk_resolves_reaches_the_phone_without_a_push() {
+    let d = Devices::new("divert-desk-resolves");
+    fs::write(d.phone.join("one.md"), "Phone.\n").unwrap();
+    phone_sync(&d);
+    d.desk_commits("one.md", "Desk.\n");
+
+    let found = sync(&d.desk).unwrap();
+    assert_eq!(found.conflicts.len(), 1, "{}", found.summary);
+    let mut resolved = std::collections::BTreeMap::new();
+    resolved.insert("one.md".to_string(), "Desk, then phone.\n".to_string());
+    let summary = finalize_sync(&d.desk, &resolved).unwrap();
+    assert!(summary.contains("Sent your edits"), "{summary}");
+
+    phone_sync(&d);
+    assert_eq!(read(&d.phone, "one.md"), "Desk, then phone.\n");
+}
+
+#[test]
+fn a_merge_whose_send_fails_still_reports_the_merge() {
+    let d = Devices::new("divert-unsent");
+    d.desk_writes("one.md", "One, from the desk.\n");
+    fs::write(d.phone.join("two.md"), "Two, from the phone.\n").unwrap();
+
+    // The remote's branch is locked: fetching works, pushing doesn't.
+    let lock = d.remote.join("refs/heads/master.lock");
+    fs::write(&lock, "").unwrap();
+    let out = phone_sync(&d);
+    let DeviceSync::Synced { reload, unsent, .. } = &out else {
+        panic!("expected a sync, got {out:?}");
+    };
+    assert!(*reload, "what came in must reload: {out:?}");
+    assert!(*unsent, "{out:?}");
+    assert_eq!(read(&d.phone, "one.md"), "One, from the desk.\n");
+
+    // Unlocked, the next sync sends what was held back.
+    fs::remove_file(&lock).unwrap();
+    let out = phone_sync(&d);
+    assert!(
+        matches!(out, DeviceSync::Synced { unsent: false, .. }),
+        "{out:?}"
+    );
+    sync(&d.desk).unwrap();
+    assert_eq!(read(&d.desk, "two.md"), "Two, from the phone.\n");
 }

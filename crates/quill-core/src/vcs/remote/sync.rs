@@ -15,7 +15,9 @@ use std::path::Path;
 use super::super::local::signature;
 use super::merge::{adopt, blob_text, collect_blobs, index_from_tree, stage_blob};
 use super::origin::{fetch_spec, origin};
-use super::{classify, credentials_for, current_branch, DIRTY_PULL, PHONE_DRAFT_PREFIX};
+use super::{
+    classify, credentials_for, current_branch, push_branch, DIRTY_PULL, PHONE_DRAFT_PREFIX,
+};
 use crate::vcs::local::is_dirty;
 
 /// One chapter changed on both machines since the shared ancestor — a per-chapter
@@ -84,8 +86,77 @@ pub struct SyncOutcome {
 ///
 /// Like [`pull`](super::pull), sync refuses up front when the working tree is dirty
 /// (#639), so an uncommitted edit can never be overwritten by the merge checkout.
+///
+/// When the reconciliation lands (no conflicts), sync then sends this copy's
+/// work to the remote, as the phone's sync does (#1233): a device that syncs
+/// hands its edits over in the same step, so the other device sees them on its
+/// next sync. A failed send doesn't fail the sync, since the merge already
+/// landed and the editor must reload it; the summary says the work wasn't sent.
 pub fn sync(root: &Path) -> Result<SyncOutcome, String> {
-    sync_fetched(root).map(|(outcome, _)| outcome)
+    let (mut outcome, fetched) = sync_fetched(root)?;
+    if outcome.conflicts.is_empty() {
+        let repo = open_repo(root)?;
+        let sent = send(&repo, fetched);
+        outcome.summary = sent.describe(&outcome.summary);
+    }
+    Ok(outcome)
+}
+
+/// The summary of a sync that found nothing to bring in.
+const UP_TO_DATE: &str = "Already in sync with the remote.";
+
+/// What sending this copy's work to the remote did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Sending {
+    /// The remote already had every commit here.
+    Nothing,
+    /// This copy's commits went out.
+    Sent,
+    /// They didn't go out, for this reason; they stay committed here.
+    Failed(String),
+}
+
+impl Sending {
+    /// `summary` (what the sync brought in) with what the send did added.
+    fn describe(&self, summary: &str) -> String {
+        match self {
+            Self::Nothing => summary.to_string(),
+            Self::Sent => summary.strip_prefix(UP_TO_DATE).map_or_else(
+                || format!("{summary} Sent your edits to the remote."),
+                |rest| format!("Sent your edits to the remote.{rest}"),
+            ),
+            Self::Failed(why) => format!(
+                "{summary} Your edits are saved here but weren't sent ({why}); they go \
+                 out on the next sync."
+            ),
+        }
+    }
+}
+
+/// Push the current branch when it has commits the remote's `fetched` doesn't
+/// (#1233). Shared by the desktop's sync, its conflict resolution, and the
+/// phone's sync, so a sync sends its work the same way on every device.
+pub(super) fn send(repo: &git2::Repository, fetched: git2::Oid) -> Sending {
+    let ahead = || -> Result<(String, usize), String> {
+        let branch = current_branch(repo)?;
+        let head = repo
+            .head()
+            .and_then(|h| h.peel_to_commit())
+            .map_err(|e| e.to_string())?
+            .id();
+        let (ahead, _) = repo
+            .graph_ahead_behind(head, fetched)
+            .map_err(|e| e.to_string())?;
+        Ok((branch, ahead))
+    };
+    match ahead() {
+        Ok((_, 0)) => Sending::Nothing,
+        Ok((branch, _)) => match push_branch(repo, &branch) {
+            Ok(()) => Sending::Sent,
+            Err(e) => Sending::Failed(e),
+        },
+        Err(e) => Sending::Failed(e),
+    }
 }
 
 /// [`sync`], also returning the remote commit it fetched, which the phone's
@@ -122,7 +193,7 @@ pub(super) fn sync_fetched(root: &Path) -> Result<(SyncOutcome, git2::Oid), Stri
 
     let mut outcome = if analysis.is_up_to_date() {
         SyncOutcome {
-            summary: "Already in sync with the remote.".to_string(),
+            summary: UP_TO_DATE.to_string(),
             merged: Vec::new(),
             conflicts: Vec::new(),
             reload: false,
@@ -542,8 +613,10 @@ pub fn finalize_sync(
     repo.checkout_head(Some(git2::build::CheckoutBuilder::new().force()))
         .map_err(|e| e.to_string())?;
 
-    Ok(format!(
+    // Send the resolution, as a sync does, so the other device gets it.
+    let resolved = format!(
         "Resolved {} conflicting chapter(s) and completed the sync.",
         resolutions.len()
-    ))
+    );
+    Ok(send(&repo, theirs.id()).describe(&resolved))
 }

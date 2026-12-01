@@ -155,7 +155,12 @@ final class AppState {
         do {
             guard let report = try await store.sync(commitMessage: "Edits on iPhone") else { return }
             if report.reload { reopenChapter() }
-            syncStatus = "Synced at \(Date.now.formatted(date: .omitted, time: .shortened))"
+            if report.unsent {
+                // What came in is here, but this phone's edits didn't go out.
+                syncStatus = "Not sent: \(report.message)"
+            } else {
+                syncStatus = "Synced at \(Date.now.formatted(date: .omitted, time: .shortened))"
+            }
             if report.draft != nil || trigger == .manual {
                 notice = report.message
             }

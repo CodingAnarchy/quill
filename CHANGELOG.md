@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   holds about 30,000 tokens, and 14B can run a three-chapter pass that used to
   run out of memory. Quill builds with a fix to the candle library's Qwen3 on
   Metal until a candle release includes it (#1358).
+- Sync on the desktop now sends your work to the remote once it has merged the
+  remote's, as the iPhone app's sync always has, so writing on both a laptop and
+  a phone needs only Sync on each. Finishing a conflict resolution sends the
+  merge too. Push is still there for a one-way backup.
 
 ### Added
 
@@ -29,6 +33,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A phone sync that brought in the remote's edits but couldn't send its own (the
+  desktop pushed in between) no longer reports a failure and leaves the open
+  chapter showing the old text, where the next save could overwrite what came
+  in. The chapter reloads, the status line says the edits weren't sent, and the
+  next sync sends them.
 - A local AI pass over a chapter or more no longer runs out of GPU memory on a
   Mac as it reads the text. Quill now feeds the text to the model in small
   pieces. A pass too big for the memory the model has is refused up front,

@@ -10,7 +10,7 @@ use crate::vcs::local::open_repo;
 use std::path::Path;
 
 use super::super::local::commit;
-use super::sync::sync_fetched;
+use super::sync::{send, sync_fetched, Sending};
 use super::{current_branch, push_branch};
 
 /// Drafts a device parked its conflicting work on start with this.
@@ -19,9 +19,16 @@ pub const PHONE_DRAFT_PREFIX: &str = "phone/";
 /// What a device sync did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeviceSync {
-    /// Both sides' work is now on both sides. `reload` is true when files on
-    /// disk changed (the remote's edits came in), so open chapters must reload.
-    Synced { summary: String, reload: bool },
+    /// The remote's work is here, and this device's went out unless `unsent`.
+    /// `reload` is true when files on disk changed (the remote's edits came
+    /// in), so open chapters must reload. `unsent` is true when this device's
+    /// commits couldn't be sent (another device pushed first, or the network
+    /// dropped); they stay committed and go out on the next sync.
+    Synced {
+        summary: String,
+        reload: bool,
+        unsent: bool,
+    },
     /// This device's work conflicted with the remote's, so it was pushed to
     /// `draft`, and this device is back on the remote's version.
     Diverted { draft: String },
@@ -32,33 +39,33 @@ pub enum DeviceSync {
 /// conflict. On any failure (no network, a rejected token) the work stays
 /// committed here and goes out on the next successful sync; nothing is lost.
 pub fn sync_or_divert(root: &Path, message: &str) -> Result<DeviceSync, String> {
-    let had_work = commit(root, message)?.is_some();
+    commit(root, message)?;
     let (outcome, fetched) = sync_fetched(root)?;
     let repo = open_repo(root)?;
     if !outcome.conflicts.is_empty() {
         return divert(&repo, fetched).map(|draft| DeviceSync::Diverted { draft });
     }
-    let branch = current_branch(&repo)?;
-    let head = repo
-        .head()
-        .and_then(|h| h.peel_to_commit())
-        .map_err(|e| e.to_string())?
-        .id();
-    let (ahead, _) = repo
-        .graph_ahead_behind(head, fetched)
-        .map_err(|e| e.to_string())?;
-    if ahead > 0 {
-        push_branch(&repo, &branch)?;
-    }
-    let summary = match (ahead > 0 || had_work, outcome.reload) {
-        (true, true) => "Synced: sent your edits and brought in the remote's.",
-        (true, false) => "Synced: sent your edits to the remote.",
-        (false, true) => "Synced: brought in the remote's edits.",
-        (false, false) => "Already in sync with the remote.",
+    // The merge has landed, so a failed send still reports a sync: the caller
+    // must reload what came in, or a stale open chapter could be saved over it.
+    let sent = send(&repo, fetched);
+    let summary = match (&sent, outcome.reload) {
+        (Sending::Sent, true) => "Synced: sent your edits and brought in the remote's.".to_string(),
+        (Sending::Sent, false) => "Synced: sent your edits to the remote.".to_string(),
+        (Sending::Nothing, true) => "Synced: brought in the remote's edits.".to_string(),
+        (Sending::Nothing, false) => "Already in sync with the remote.".to_string(),
+        (Sending::Failed(why), true) => format!(
+            "Brought in the remote's edits, but yours weren't sent ({why}); they go out on \
+             the next sync."
+        ),
+        (Sending::Failed(why), false) => format!(
+            "Your edits are saved on this device but weren't sent ({why}); they go out on \
+             the next sync."
+        ),
     };
     Ok(DeviceSync::Synced {
-        summary: summary.to_string(),
+        summary,
         reload: outcome.reload,
+        unsent: matches!(sent, Sending::Failed(_)),
     })
 }
 

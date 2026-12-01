@@ -49,6 +49,9 @@ pub struct SyncReport {
     pub draft: Option<String>,
     /// Whether chapters on disk changed, so an open chapter must reload.
     pub reload: bool,
+    /// Whether this phone's edits are still waiting to go out: the remote's
+    /// came in, but the push failed. They go out on the next sync.
+    pub unsent: bool,
 }
 
 #[uniffi::export]
@@ -65,10 +68,15 @@ impl QuillProject {
             .map_err(|message| QuillError::Remote { message })?;
         self.reopen()?;
         Ok(match outcome {
-            vcs::DeviceSync::Synced { summary, reload } => SyncReport {
+            vcs::DeviceSync::Synced {
+                summary,
+                reload,
+                unsent,
+            } => SyncReport {
                 message: summary,
                 draft: None,
                 reload,
+                unsent,
             },
             vcs::DeviceSync::Diverted { draft } => SyncReport {
                 message: format!(
@@ -78,6 +86,7 @@ impl QuillProject {
                 ),
                 draft: Some(draft),
                 reload: true,
+                unsent: false,
             },
         })
     }
