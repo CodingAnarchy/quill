@@ -38,6 +38,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tries to end its turn early; it finishes the answer instead.
 - A local AI pass no longer fills its answer with blank space or breaks a
   string across lines, which left the result unreadable on longer passes.
+- Re-running `install.sh` to upgrade on a Mac no longer leaves a `quill` that
+  is killed as soon as it starts. The script now swaps in a new file instead
+  of overwriting the old binary in place.
 - "Configure by description" can now turn AI commit messages on or off. It
   offered the setting but then rejected it as unknown.
 
