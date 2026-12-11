@@ -51,6 +51,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A continuity check on the local Qwen3 8B model now finds contradictions
+  instead of reporting none. On three chapters with a planted contradiction it
+  caught it on every run, where it missed it on every run before. It still
+  raises a false alarm on about one run in three, so treat local findings as
+  leads to check (#1375).
 - A phone sync that brought in the remote's edits but couldn't send its own (the
   desktop pushed in between) no longer reports a failure and leaves the open
   chapter showing the old text, where the next save could overwrite what came

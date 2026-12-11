@@ -780,18 +780,35 @@ can edit any bible entry; edits are treated as ground truth on the next pass.
   same timeline and findings as before. Claude still does it in one request.
 
   What to expect, measured on a 24 GB M5 with the default 4,096 thinking tokens,
-  on chapters 1 to 3 of *Pride and Prejudice*:
+  on chapters 1 to 3 of *Pride and Prejudice*, over several seeds:
 
   | | 14B | 8B |
   |---|---|---|
-  | Bingley's family planted in Cornwall (against "the north of England") | caught | missed |
-  | The same chapters, unaltered | no findings | one false alarm |
-  | Time | about 4 minutes | about 3.5 minutes |
+  | Bingley's family planted in Cornwall (against "the north of England") | caught (3 of 3) | caught (5 of 5) |
+  | Planted runs that also report something false | none | 3 of 5 |
+  | The same chapters, unaltered: runs with a false alarm | most | 1 of 3 |
+  | Time | about 4 minutes | about 3 to 4.5 minutes |
 
-  Both also flagged Austen's own corrected rumour (Bingley bringing "five
-  sisters and a cousin") as a contradiction at times, and over six chapters
-  neither caught the four planted contradictions. Treat local findings as
-  leads to check, and use 14B or Claude when the check matters.
+  The false alarms are mostly Austen's own corrected rumour (Bingley bringing
+  "five sisters and a cousin") and a miscount of the party that arrives at the
+  ball. Over six chapters neither model caught the four planted contradictions.
+  Treat local findings as leads to check, and use Claude when the check matters.
+
+  **Why 8B finds it now (#1375).** Before, 8B missed the plant every time. Three
+  things changed, each found by comparing against llama.cpp on the same model
+  file:
+
+  - Thinking drops tokens less than a twentieth as likely as the top one before
+    it samples (min-p 0.05), as llama.cpp does by default. Without it, llama.cpp
+    caught the plant on 0 of 5 seeds instead of 3 of 5.
+  - The reasoning prompt no longer spells out the JSON shape of the answer.
+    Told the shape before thinking, 8B thought about half as long and caught the
+    plant on 1 of 5 seeds. The answer is still held to the shape after thinking.
+  - The check asks for the facts about each character, place, and object first,
+    then compares them, and names corrected rumours as not contradictions.
+
+  The model itself was never the problem: candle and llama.cpp pick the same
+  next token on 398 of 400 positions of the same text.
 
 ### 3. Scaffolding (outlines & TODO notations)
 

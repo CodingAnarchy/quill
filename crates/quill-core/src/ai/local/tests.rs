@@ -141,6 +141,31 @@ fn a_reasoning_request_opens_the_thinking_block() {
 }
 
 #[test]
+fn only_a_straight_answer_is_told_the_json_shape_up_front() {
+    // Told the shape before it thinks, 8B reasons about the reply instead of
+    // the manuscript (#1375); the constraint still holds the answer to it.
+    let req = Request {
+        json_schema: Some(json!({
+            "type": "object",
+            "properties": { "ok": { "type": "boolean" } },
+            "required": ["ok"]
+        })),
+        ..request(true)
+    };
+    let shape = "Reply with only JSON in this shape";
+    assert!(LocalBackend::prompt(&req).contains(shape));
+    let reasoning = LocalBackend::reasoning_prompt(&req);
+    assert!(!reasoning.contains(shape), "{reasoning}");
+}
+
+#[test]
+fn min_p_rules_out_tokens_far_below_the_top_one() {
+    // ln(0.05) is about -3.0: a logit 2 below the top stays, 4 below goes.
+    let kept = min_p(&[5.0, 3.0, 1.0, 5.0], 0.05);
+    assert_eq!(kept, vec![5.0, 3.0, f32::NEG_INFINITY, 5.0]);
+}
+
+#[test]
 fn thinking_gets_the_full_budget_when_the_window_has_room() {
     assert_eq!(think_budget(1_024, 2_000, 8_192, 4, 40_960), Some(1_024));
 }

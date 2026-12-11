@@ -144,9 +144,29 @@ const THINK_SAMPLING: Sampling = Sampling::TopKThenTopP {
     temperature: 0.6,
 };
 
+/// Thinking also drops every token less than this fraction as likely as the
+/// most likely one before it samples, as llama.cpp does by default. Qwen3's card
+/// leaves it at 0, but without it 8B's reasoning wanders off the comparison it
+/// was making: on a planted contradiction llama.cpp caught it on 3 of 5 seeds
+/// with 0.05 and on 0 of 5 with 0, and Quill without it on 0 of 3 (#1375).
+const THINK_MIN_P: f32 = 0.05;
+
 /// A fixed seed for the thinking sampler, so the same request reasons the same
 /// way each time.
 const THINK_SEED: u64 = 1355;
+
+/// `logits` with every token less than `p` times as likely as the most likely
+/// one ruled out. It works on the raw logits, before the sampler's temperature,
+/// as llama.cpp's min-p does: a token's probability over the top one's is
+/// `exp(logit - max)`, so the cut is a fixed distance below the top logit.
+fn min_p(logits: &[f32], p: f32) -> Vec<f32> {
+    let max = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let floor = max + p.ln();
+    logits
+        .iter()
+        .map(|&x| if x < floor { f32::NEG_INFINITY } else { x })
+        .collect()
+}
 
 /// Qwen end-of-turn / end-of-text tokens (stop signals for unconstrained decode).
 const EOS_TOKENS: [u32; 2] = [151645, 151643]; // <|im_end|>, <|endoftext|>
@@ -253,18 +273,25 @@ impl LocalBackend {
     /// the assistant turn opens with the empty [`EMPTY_THINK`] block already
     /// written, so the first generated token is the answer's.
     fn prompt(req: &Request) -> String {
-        Self::chat(req, "\n/no_think", EMPTY_THINK)
+        Self::chat(req, "\n/no_think", EMPTY_THINK, true)
     }
 
     /// The prompt for a reasoning request (#1355): no `/no_think`, and the
     /// assistant turn opened with `<think>` so the model starts on its reasoning.
+    ///
+    /// It leaves out the JSON shape the answer must take. Told the shape before
+    /// it thinks, 8B reasons about the reply instead of the manuscript, for about
+    /// half as long, and found a planted contradiction on 1 of 5 seeds against 3
+    /// of 5 without it (#1375). The constraint still holds the answer to the
+    /// schema once the thinking ends.
     fn reasoning_prompt(req: &Request) -> String {
-        Self::chat(req, "", OPEN_THINK)
+        Self::chat(req, "", OPEN_THINK, false)
     }
 
-    /// The chat template around `req`, with `switch` closing the system prompt
-    /// and `prefill` opening the assistant turn.
-    fn chat(req: &Request, switch: &str, prefill: &str) -> String {
+    /// The chat template around `req`, with `switch` closing the system prompt,
+    /// `prefill` opening the assistant turn, and, when `shape` is set, the JSON
+    /// shape of a constrained answer closing the user turn.
+    fn chat(req: &Request, switch: &str, prefill: &str, shape: bool) -> String {
         let base = req
             .system
             .as_deref()
@@ -274,7 +301,7 @@ impl LocalBackend {
         } else {
             format!("{}\n\n{}", req.cached_context, req.user)
         };
-        if let Some(schema) = &req.json_schema {
+        if let Some(schema) = req.json_schema.as_ref().filter(|_| shape) {
             user.push_str(&schema_instruction(schema));
         }
         format!(
@@ -590,7 +617,7 @@ impl LocalBackend {
         let mut sampler = LogitsProcessor::from_sampling(THINK_SEED, THINK_SAMPLING);
         let mut thought = 0;
         while thought < think.budget {
-            let scores = Tensor::new(logits.as_slice(), &Device::Cpu)
+            let scores = Tensor::new(min_p(logits, THINK_MIN_P).as_slice(), &Device::Cpu)
                 .map_err(|e| internal(format!("logits tensor: {e}")))?;
             let next = sampler
                 .sample(&scores)
