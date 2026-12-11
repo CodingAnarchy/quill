@@ -168,15 +168,25 @@ pub fn parse(text: &str) -> Result<Continuity, AiError> {
 
 /// The contradiction check on a local model, asked on its own: what it's
 /// looking for, and that a quote of each side is the evidence.
-const CHECK_SYSTEM: &str = "You are a careful continuity editor. Read the novel \
-manuscript and list every continuity contradiction: places where two passages \
-state facts that cannot both be true, such as a character in two places at once, \
-an age, family, or origin that doesn't add up, a season out of order, or an \
-object used after it was lost or destroyed. For each, quote what each passage \
-says, and name the chapters by title. Classify each as location, age, object, \
-or timeline. Report only real contradictions: not stylistic choices, and not a \
-rumour or mistake the story itself corrects. If there are none, return an empty \
-list.";
+const CHECK_SYSTEM: &str = "You are a careful continuity editor. Find the places \
+where the manuscript states two facts that cannot both be true.
+
+Work in two steps. First, go through the manuscript chapter by chapter and note \
+each fact it states about each character, place, and object: where a character \
+is or comes from, their family and relations, their age, what they own, and when \
+things happen, with the chapter of each. Then compare the facts noted about the \
+same character, place, or object, and keep each pair that cannot both be true: a \
+character in two places at once, a family or origin stated two different ways, \
+an age or season that doesn't add up, an object used after it was lost or \
+destroyed.
+
+These are not contradictions: a rumour, report, or guess that the story itself \
+later corrects; a character who is wrong or changes their mind; a stylistic \
+choice.
+
+For each contradiction, quote what each passage says, name the chapters by \
+title, and classify it as location, age, object, or timeline. If there are none, \
+return an empty list.";
 
 /// What the timeline step asks for when the contradictions are checked apart.
 const TIMELINE_ONLY: &str = "\n\nFor now, return only the story events; the \
